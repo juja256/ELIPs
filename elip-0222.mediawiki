@@ -280,7 +280,7 @@ It gives an asymptotic speedup only as the ring degree <code>n</code> grows, whe
 For <code>ML-KEM-512</code>, the smallest parameter set, the attack costs far more than <code>2^1000</code> quantum operations.
 Its simplified formal statement for Module-LWE with square matrices of rank <code>k</code> bounds the running time by <code>2^(c * k^8 * (log2 n)^2)</code> for a constant <code>c</code>.
 
-The following table gives <code>log2</code> of that bound at <code>n = 256</code> with <code>c = 1</code>, as stated and under two possible improvements: a rank exponent <code>e</code> below 8, and <code>log2 n</code> in place of <code>(log2 n)^2</code>.
+The following table gives <code>log2</code> of that bound at <code>n = 256</code> and <code>c = 1</code>, with <code>k = 3</code> for <code>ML-KEM-768</code> and <code>k = 4</code> for <code>ML-KEM-1024</code>, as stated (<code>e = 8</code>) and under two possible improvements: a rank exponent <code>e</code> below 8, and <code>log2 n</code> in place of <code>(log2 n)^2</code>.
 The statement does not cover ML-KEM's <code>n</code> and <code>q</code>, so the table shows how the bound scales with <code>k</code>, not what the attack costs.
 
 {| class="wikitable"
