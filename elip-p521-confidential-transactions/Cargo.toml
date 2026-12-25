@@ -1,0 +1,34 @@
+[package]
+name = "ct_p521"
+version = "0.1.0"
+edition = "2024"
+description = "Gadgets, prototypes and benchmarks for migrating Liquid Confidential Transactions from secp256k1 to P-521"
+license = "BSD-2-Clause"
+publish = false
+
+[dependencies]
+crypto-bigint = "0.7.12"
+elliptic-curve = { version = "0.14.3", features = ["arithmetic"] }
+hex = "0.4.3"
+k256 = { version = "0.14.0", features = ["hash2curve", "group-digest"] }
+num-bigint = "0.4"
+p521 = { version = "0.14.1", features = ["hash2curve", "group-digest"] }
+rand = "0.10.5"
+rand_08 = { package = "rand", version = "0.8" }
+rand_core = "0.10.1"
+secp256k1-zkp = { version = "0.11.2", features = ["rand-std"] }
+sha2 = "0.11.3"
+tiny-keccak = { version = "2", features = ["kmac"] }
+
+[dev-dependencies]
+criterion = "0.8.2"
+
+[[bench]]
+name = "migration"
+harness = false
+
+[profile.release]
+debug = false
+
+[profile.test]
+opt-level = 3

@@ -1,0 +1,681 @@
+<pre>
+  ELIP: ?
+  Layer: Consensus (hard fork)
+  Title: Migration of Confidential Transactions to P-521
+  Author: Yevhen Hrubiian <yhrubiian@blockstream.com>
+  Comments-Summary: No comments yet.
+  Comments-URI: TBD
+  Status: Draft
+  Type: Standards Track
+  Created: 2026-12-22
+  License: BSD-2-Clause
+  Requires: Hybrid Key Exchange for Confidential Transactions (elip-hke-confidential-transactions.mediawiki, number to be assigned)
+</pre>
+
+==Introduction==
+
+===Abstract===
+
+Confidential Transactions (CT) on Liquid hide amounts and assets in Pedersen commitments on <code>secp256k1</code>, so the supply of every asset is sound only while discrete logarithms on <code>secp256k1</code> are hard.
+This document adds a second group for CT, the NIST curve P-521, in which new confidential outputs are created, and lets existing <code>secp256k1</code> outputs be spent into it.
+It is a hard fork at a height <code>H1</code> that adds P-521 commitments, range proofs and surjection proofs, gives range proofs a version, with a lighter key expansion for the new version on P-521, and adds ''migration records'' that bring <code>secp256k1</code> inputs into P-521 transactions.
+A migration record either reveals the amount and asset of its input or keeps them hidden with a proof of equality across the two groups.
+The same proof in the other direction, a ''reverse bridge'', lets a P-521 transaction pay a <code>secp256k1</code> output until <code>H2</code>, for recipients whose wallets do not implement P-521.
+A companion proposal, The Switch: Disabling secp256k1 in Confidential Transactions, stops trusting <code>secp256k1</code> at a later height <code>H2</code>.
+Confidential P-521 outputs carry only the hybrid post-quantum nonces of [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions], whose key exchange is on P-521 too, so that no part of a P-521 output depends on <code>secp256k1</code>; that proposal activates at <code>H1</code>, in the same hard fork.
+Authorization of spending (signatures, keys of the federation, peg-out) is out of scope.
+
+===Copyright===
+
+This document and its reference code are licensed under the BSD-2-Clause License.
+
+===Motivation===
+
+On 2 December 2026 the US government and large US technology companies called for a faster move away from today's public-key cryptography:
+
+* The NSA advised owners, operators and vendors of national security systems to &quot;immediately accelerate&quot; their transition to post-quantum cryptography, citing discoveries that frontier AI companies had disclosed to the government, and its advisory ''Immediate Actions to Push Toward Post-Quantum'' asks them to flag elliptic curves other than P-384 and P-521 in their inventories ([https://www.csoonline.com/article/4256210/ CSO Online]).
+* The Office of the National Cyber Director, the NSA and CISA assessed in a joint statement that these AI advances pose no immediate and widespread threat to cryptography in use, but urged industry and government to &quot;expeditiously upgrade&quot; their infrastructure ([https://www.whitehouse.gov/wp-content/uploads/2026/12/Encryption-Statement.pdf joint statement]).
+* Amazon, Anthropic, Apple, Cloudflare, Google, Microsoft, OpenAI and Oracle backed this guidance in a joint statement that urges organizations to adopt the NIST post-quantum standards and to &quot;accelerate the migration as soon as possible&quot; ([https://openai.com/index/joint-statement-post-quantum-cryptography/ joint statement]).
+
+None of these documents names the affected algorithms, and no attack has been published.
+According to The New York Times, Anthropic found a serious attack on the mathematics of elliptic-curve cryptography in October and OpenAI largely replicated it in November; the attack needs no quantum computer, and one source said it affects only a weaker variant of elliptic-curve cryptography ([https://www.nytimes.com/2026/12/07/us/politics/nsa-encryption-ai.html The New York Times]).
+A later report put the cost of the attack at hundreds of millions to billions of dollars, within reach of states ([https://cryptobriefing.com/anthropic-ai-encryption-attack-cost-billions Crypto Briefing]).
+Whether <code>secp256k1</code> is affected is not known; Bitcoin developers have proposed an output type that does not rely on it, citing eroding confidence in the hardness of discrete logarithms on it ([https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338 Delving Bitcoin]), and argue that Bitcoin should assume the bad case and move off <code>secp256k1</code> quickly, with P-521 discussed as an interim curve ([https://delvingbitcoin.org/t/why-bitcoin-needs-to-move-off-secp256k1-quickly/3588 Delving Bitcoin]).
+
+For CT the consequence does not depend on the nature of the attack.
+A CT transaction is valid when its commitments add up, <code>sum C_in = sum C_out</code>, and its range and surjection proofs verify; an adversary who can solve discrete logarithms on <code>secp256k1</code> satisfies all three for any amounts.
+Unlike a theft, such inflation is invisible: confidential amounts are never revealed, so the supply cannot be audited afterwards.
+
+Liquid therefore needs a group in which new outputs stay confidential and sound, and a way to move the existing outputs into it before <code>secp256k1</code> falls.
+P-521 is one of the two curves that the NSA advisory keeps, and the one discussed for Bitcoin.
+Pedersen commitments, Back-Maxwell range proofs and surjection proofs carry over to it as they are, so the specification, the code and the wallets change as little as possible.
+P-521 is itself broken by a quantum computer, so this is an interim step, and the new range-proof version is designed to keep a later switch away from P-521 possible without revealing amounts.
+
+This proposal protects supply integrity only.
+Confidentiality against quantum adversaries is the subject of [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions], whose nonces this document requires on P-521 outputs, and spending needs post-quantum signatures, which are a separate subject.
+
+==Overview==
+
+The proposal distinguishes two ''domains'' of confidential fields: the existing <code>secp256k1</code> domain '''S''' and the new P-521 domain '''P'''.
+Every confidential value or asset commitment belongs to one domain, and a transaction balances in exactly one of them.
+
+From <code>H1</code>:
+
+# Wallets create new confidential outputs in domain P, with P-521 commitments, range proofs and surjection proofs.
+# Range proofs get a version: today's proofs on <code>secp256k1</code> are version 1, unchanged, and proofs on P-521 are version 2, which starts with a version byte and whose prover derives its randomness with KMAC128.
+# A P-domain transaction may spend S outputs, each with a ''migration record'' in its input witness:
+#* record <code>0x01</code>, an ''opening'', reveals the amount and asset of the input;
+#* record <code>0x02</code>, a ''cross-group bridge'', keeps them hidden and proves that P-521 ''shadow'' commitments hide the same amount and asset as the S commitments.
+# A P-domain transaction may create S outputs, each with the output record <code>0x05</code>, a ''reverse bridge'': the same proof, for an S output whose shadow commitments enter the P-521 balance. It lets a wallet whose funds are in P pay a recipient whose wallet does not implement P-521.
+# Every confidential P output carries an HKE nonce of [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions], whose key exchange is an ECDH on P-521 combined with <code>ML-KEM-768</code>.
+# S-domain transactions remain valid, so wallets that have not upgraded keep working.
+
+These three records are sound only while discrete logarithms on <code>secp256k1</code> are hard.
+The Switch adds, also from <code>H1</code>, the ''switch opening'', which stays sound after a break of <code>secp256k1</code>; from <code>H2</code> it ends records <code>0x01</code>, <code>0x02</code> and <code>0x05</code>, stops the creation of S outputs, and admits S inputs only with a switch opening.
+
+{| class="wikitable"
+|-
+! Height
+! Proposal
+! What happens
+|-
+| <code>H1</code>
+| this document, The Switch and [https://github.com/ElementsProject/ELIPs/pull/49 HKE], one hard fork
+| P-521 commitments and proofs, range-proof versions, records <code>0x01</code>, <code>0x02</code> and <code>0x05</code>; switch openings (record <code>0x03</code>) and range-proof digests; HKE nonces, required on P outputs
+|-
+| <code>H1</code> to <code>H2</code>
+| —
+| wallets move S outputs into P outputs, and can still pay S outputs from P
+|-
+| <code>H2</code>
+| The Switch, soft fork
+| no new S fields; S inputs only with a switch opening; records <code>0x01</code>, <code>0x02</code> and <code>0x05</code> end
+|}
+
+This document makes the following changes:
+
+{| class="wikitable"
+|-
+! Layer
+! Object
+! Liquid today
+! This proposal
+|-
+| Consensus
+| [[#commitment-encodings|Commitment encodings]]
+| explicit, or <code>secp256k1</code> commitment (33 B)
+| additionally P-521 commitments (67 B, prefixes <code>0x0c</code> to <code>0x0f</code>)
+|-
+| Consensus
+| [[#transaction-domain|Transaction domain]]
+| one group
+| every transaction balances either in S or in P
+|-
+| Consensus
+| [[#commitment-encodings|Nonces]]
+| any nonce
+| a confidential P value requires an HKE nonce; no P output has a classical nonce
+|-
+| Consensus
+| [[#range-proof-versions|Range proofs]]
+| Back-Maxwell proofs on <code>secp256k1</code>
+| version 1 as today; version 2 on P-521, with a version byte
+|-
+| Consensus
+| [[#surjection-proofs|Surjection proofs]] and [[#balance|balance]]
+| on <code>secp256k1</code>
+| the same on P-521 in P-domain transactions
+|-
+| Consensus
+| [[#migration-records|Migration records]]
+| —
+| new per-input witness field, signalled by transaction flag <code>0x02</code>, and per-output witness field, signalled by flag <code>0x04</code>
+|-
+| Consensus
+| [[#script-introspection|Introspection]] and [[#simplicity|Simplicity]]
+| 32-byte commitment bodies
+| 66-byte bodies for P fields
+|-
+| Relay policy
+| [[#relay-policy|Discounted CT weight]]
+| discount for S fields
+| the same for P fields and migration records
+|-
+| Wallet
+| [[#key-expansion-of-version-2|Key expansion]]
+| RFC 6979 HMAC-DRBG
+| KMAC128 for version 2; proofs and rewinding otherwise unchanged
+|-
+| Wallet
+| [[#addresses|Addresses]] and [[#pset|PSET]]
+| —
+| every HKE confidential address accepts P outputs; a new PSET version
+|}
+
+==Specification==
+
+===Notation===
+
+* <code>G</code> is the generator of <code>secp256k1</code> and <code>G'</code> the standard generator of P-521; <code>n</code> and <code>n'</code> are their group orders, and <code>p'</code> is the prime of the field of P-521. Points of P-521 are encoded in compressed SEC1 form, 67 bytes; its scalars as 66-byte big-endian integers below <code>n'</code>. An encoded x coordinate MUST be below <code>p'</code> and an encoded scalar below <code>n'</code>, so that every point and scalar has one encoding.
+* <code>H_A</code> is the asset generator of asset id <code>A</code> on <code>secp256k1</code> (<code>secp256k1_generator_generate</code>), and <code>H'_A</code> its P-521 counterpart: <code>H'_A := hash_to_curve(A)</code> with the suite <code>P521_XMD:SHA-512_SSWU_RO_</code> of [https://www.rfc-editor.org/rfc/rfc9380 RFC 9380] and the domain separation tag <code>Liquid-CT-P521-V0-asset-generator_P521_XMD:SHA-512_SSWU_RO_</code>.
+* <code>hash_to_field(x)</code> is <code>hash_to_field</code> of RFC 9380 into the scalars of P-521, with <code>expand_message_xmd</code> and SHA-512, 98 bytes reduced modulo <code>n'</code>, and the domain separation tag <code>Liquid-CT-P521-V0-asset-blinder</code>.
+* Every asset blinder on P-521 is derived from a 32-byte ''blinder seed'' <code>sigma</code>: <code>r_a := hash_to_field(sigma)</code>. A blinded asset commitment on P-521 is <code>C'_A = H'_A + r_a G'</code>, and a value commitment is <code>C' = v C'_A + r_v G'</code> with <code>r_v</code> below <code>n'</code>, as on <code>secp256k1</code>.
+* <code>H_t(x)</code> is the BIP340-style tagged SHA-256 hash with tag <code>t</code>.
+* <code>KMAC128(K, X, L, S)</code> is KMAC128 of [https://csrc.nist.gov/pubs/sp/800/185/final NIST SP 800-185] with key <code>K</code>, input <code>X</code>, output length <code>L</code> in bits and customization string <code>S</code>.
+* An ''S field'' is a value or asset commitment on <code>secp256k1</code>, a ''P field'' one on P-521. An ''S output'' has an S field; a ''P output'' has a P field.
+* An outpoint is encoded as its 32-byte txid followed by its 4-byte output index in little-endian; integers in records are big-endian.
+* A ''classical nonce'' and an ''HKE nonce'' are as in [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions]: a 33-byte <code>secp256k1</code> point, and a P-521 point with an <code>ML-KEM-768</code> ciphertext, 1155 bytes, of HKE v2.
+* Weight is measured in weight units (WU).
+* Elements classes, functions and files named in this document refer to the Elements code base of [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions].
+
+===Consensus===
+
+<span id="commitment-encodings"></span>
+====Commitment encodings====
+
+<code>CConfidentialValue</code> and <code>CConfidentialAsset</code> accept two new prefix pairs; each prefix determines the length:
+
+{| class="wikitable"
+|-
+! Field
+! Prefix
+! Length
+! Meaning
+|-
+| value
+| <code>0x01</code>
+| 9 B
+| explicit (unchanged)
+|-
+| value
+| <code>0x08</code> / <code>0x09</code>
+| 33 B
+| <code>secp256k1</code> value commitment (unchanged)
+|-
+| value
+| <code>0x0c</code> / <code>0x0d</code>
+| 67 B
+| P-521 value commitment, even / odd y coordinate
+|-
+| asset
+| <code>0x01</code>
+| 33 B
+| explicit (unchanged)
+|-
+| asset
+| <code>0x0a</code> / <code>0x0b</code>
+| 33 B
+| <code>secp256k1</code> asset commitment (unchanged)
+|-
+| asset
+| <code>0x0e</code> / <code>0x0f</code>
+| 67 B
+| P-521 asset commitment, even / odd y coordinate
+|}
+
+The 66 bytes after a new prefix are the x coordinate; the point is the compressed point with prefix <code>0x02</code> for the first prefix of each pair and <code>0x03</code> for the second.
+A node MUST reject a P field whose x coordinate is not below <code>p'</code> or does not lie on the curve.
+<code>CConfidentialNonce</code> is unchanged, but its use with P fields is restricted:
+
+* an output with a P value commitment MUST carry an HKE nonce;
+* no output with a P field may carry a classical nonce.
+
+An output with an explicit value and a P asset commitment cannot carry an HKE nonce ([https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions]), so it carries a null or an explicit nonce.
+[[#why-hke-nonces-only|Why HKE nonces only]] explains the rule.
+<code>IsCommitment()</code> keeps its meaning for S fields, and Elements gains <code>IsCommitmentP()</code> for P fields; code that tests <code>IsCommitment()</code> to decide whether a field is confidential MUST also test the new predicate.
+
+An output whose value and asset are both confidential MUST have both in the same domain.
+An output with an explicit asset and a P value commitment uses <code>H'_A</code> as the value generator.
+
+<span id="transaction-domain"></span>
+====Transaction domain====
+
+A transaction is a ''P-domain transaction'' if an output, an issuance or a spent output has a P field, or if an input or an output carries a migration record.
+Every other transaction, including one without confidential fields, is an ''S-domain transaction'' and is checked exactly as today.
+
+In a P-domain transaction:
+
+* no issuance may have an S field;
+* every output with an S field MUST carry an output record <code>0x05</code>, and no other output may carry one;
+* every input that spends an S output MUST carry a migration record, and no other input may carry one;
+* the [[#balance|balance]] and the surjection proofs are checked on P-521, and so are range proofs, except the version-1 range proofs of S outputs, which are checked on <code>secp256k1</code> as today.
+
+<span id="range-proof-versions"></span>
+====Range-proof versions====
+
+A range proof starts with a header: the flags and exponent, the mantissa, and an optional minimum value, as written by <code>secp256k1_rangeproof_sign</code>.
+This document gives range proofs a version:
+
+* '''Version 1''' is the range proof of <code>secp256k1-zkp</code> on <code>secp256k1</code>, with no version byte. Every range proof of an S field is a version-1 proof, and nothing about it changes.
+* '''Version 2''' is the same proof on P-521, preceded by the version byte <code>0x02</code>, with exponent 0 and at least two rings. Every range proof of a P field MUST be a version-2 proof.
+
+A version-2 proof is verified as <code>secp256k1_rangeproof_verify</code> verifies a version-1 proof, with four changes:
+
+* The header is the version byte followed by the header of version 1, and it enters every hash that the header enters today: the message of the Borromean signature and the prover's key expansion.
+* The sign of a point is the parity of its y coordinate, so <code>secp256k1_rangeproof_serialize_point</code> writes <code>0x00</code> or <code>0x01</code> followed by the 66-byte x coordinate; the proof stores the x coordinates of its ring commitments with their parities in the existing sign bitfield, while the Borromean hashes take points in compressed SEC1 form as today.
+* Scalars are 66 bytes.
+* Every Borromean challenge is the 32-byte SHA-256 output interpreted as an integer, which is below <code>n'</code> and is used without reduction.
+
+Verification MUST reject a proof in which a public key of the Borromean ring signature (a point <code>C_i - j 4^i 10^e H</code> of <code>secp256k1_rangeproof_pub_expand</code>) is the point at infinity, as <code>secp256k1_borromean_verify</code> does; The Switch explains why a switch away from P-521 depends on this check.
+The proven range is the same as on <code>secp256k1</code>.
+A node MUST reject a proof of a P field whose first byte is not <code>0x02</code>, whose exponent is not 0, or whose mantissa is below 3 bits, which would give a single ring; the minimum value and the mantissa, up to 64 bits, stay free.
+A 52-bit proof is 8561 bytes and a 64-bit proof at most 10541 bytes; a node MUST reject a longer proof.
+A further version is a further consensus change with its own activation.
+
+The version also names the key expansion from which the prover derives its randomness: RFC 6979 for version 1, as in <code>secp256k1-zkp</code>, and KMAC128 for version 2, as [[#key-expansion-of-version-2|specified below]].
+Consensus cannot check the key expansion, but a wallet needs it to recover an output, and a switch opening needs it to replay the proof.
+
+<span id="surjection-proofs"></span>
+====Surjection proofs====
+
+A P asset commitment carries a surjection proof on P-521 in <code>CTxOutWitness.vchSurjectionproof</code>, with the format of <code>secp256k1_surjectionproof</code> and 66-byte responses: <code>2 + ceil(m/8) + 32 + 66 k</code> bytes for <code>m</code> inputs of which <code>k</code> are used.
+Its input generators are those listed in [[#balance|Balance]].
+An S output with a record <code>0x05</code> and a confidential asset carries in the same field the P-521 surjection proof of its shadow asset commitment, with the same input generators, and no surjection proof on <code>secp256k1</code>: the asset ring proof of the record ties its asset commitment to the shadow.
+A confidential value without a range proof, or a confidential asset without a surjection proof, is invalid, as today.
+
+<span id="balance"></span>
+====Balance====
+
+A P-domain transaction MUST satisfy, on P-521,
+
+<pre>sum(V'_i, inputs) + sum(I'_j, issuances) = sum(V'_k, outputs)</pre>
+
+where each term is the P-521 value commitment of the item:
+
+* for a P input or output, its value commitment, or <code>v C'_A</code> if the value is explicit and the asset blinded;
+* for an explicit input, a peg-in, a fee output and every other explicit item, <code>v H'_A</code>;
+* for an S input, the term that its [[#migration-records|migration record]] contributes, and for an S output, the term that its record <code>0x05</code> contributes;
+* for an issuance, its amount and inflation-key commitments, or <code>v H'_A</code> for explicit ones.
+
+A term with an amount of zero is the identity.
+The input generators of every P-521 surjection proof are built input by input, as today: the generator of the input's asset (the asset commitment of a spent P output, <code>H'_A</code> for an explicit or revealed asset, or the shadow asset commitment of a record <code>0x02</code>), then the issued asset and then the reissuance token of that input's issuance, if it has one.
+This is <code>VerifyAmounts</code> on P-521; Elements implements it with a <code>secp256k1_pedersen_verify_tally</code> equivalent and queues the range and surjection proofs as it does today.
+
+====Issuance and reissuance====
+
+An issuance in a P-domain transaction may have explicit or P amounts and inflation keys, with version-2 range proofs in <code>CTxInWitness</code>.
+Asset ids and entropy are computed as today, and <code>CalculateReissuanceToken</code> treats an amount that is a P commitment as confidential, as it treats an S commitment.
+
+For a reissuance, <code>assetBlindingNonce</code> remains 32 bytes, so the serialization of <code>CAssetIssuance</code> does not change.
+In a P-domain transaction it is the blinder seed <code>sigma</code> of the token input's asset commitment, or the asset blinder <code>r_a</code> that a record of the token input reveals.
+The reissuance check becomes, with <code>T</code> the reissuance token id:
+
+* if the token input is a P output, its asset commitment MUST equal <code>H'_T + hash_to_field(sigma) G'</code>;
+* if the token input carries a record <code>0x02</code>, its shadow asset commitment MUST equal <code>H'_T + hash_to_field(sigma) G'</code>;
+* if the token input carries a record that reveals its asset (<code>0x01</code>, or <code>0x03</code> of The Switch), the revealed asset MUST equal <code>T</code> and <code>assetBlindingNonce</code> MUST equal the revealed <code>r_a</code>.
+
+As today, a token input whose asset is explicit cannot be used for a reissuance.
+
+<span id="migration-records"></span>
+====Migration records====
+
+Bit <code>0x02</code> of the Elements transaction flags signals that the witness is followed by one byte vector per input, <code>CTxInWitness.vchMigrationRecord</code>, empty for inputs without a record.
+Bit <code>0x04</code> signals that it is followed, after the input records if bit <code>0x02</code> is set, by one byte vector per output, <code>CTxOutWitness.vchMigrationRecord</code>, empty for outputs without a record.
+A transaction with either bit set and no non-empty record of that kind is invalid, like a superfluous witness today.
+In a transaction with bit <code>0x02</code> set, <code>CTxInWitness::GetHash()</code> of every input takes the hash of its record, empty or not, as a further leaf after the peg-in witness, and with bit <code>0x04</code> set, <code>CTxOutWitness::GetHash()</code> of every output takes the hash of its record as a further leaf after the range proof, so the block's witness commitment commits to every record; without the bits they are computed as today.
+No signature hash commits to a record: a record only opens or bridges commitments that the transaction already fixes, so changing it can make the transaction invalid but cannot change what it pays.
+P fields enter every signature hash through their 67-byte encoding.
+
+The first byte of a record is its type.
+The rest depends on the type and on which fields of the spent output are confidential, since a record carries only the fields that open a confidential field; the fields that are present appear in the order of the table:
+
+{| class="wikitable"
+|-
+! Type
+! Name
+! For a confidential value
+! For a confidential asset
+! Size with both
+|-
+| <code>0x01</code>
+| opening
+| <code>v</code> (8 B), <code>r_v</code> (32 B)
+| <code>A</code> (32 B), <code>r_a</code> (32 B)
+| 105 B, ordered <code>v</code>, <code>A</code>, <code>r_v</code>, <code>r_a</code>
+|-
+| <code>0x02</code>
+| cross-group bridge
+| shadow <code>C'</code> (67 B), value proof (145 B)
+| shadow <code>C'_A</code> (67 B), candidate count <code>N</code> (1 B), candidate asset ids (<code>32 N</code> B), asset ring proof (<code>32 + 98 N</code> B)
+| 703 B for <code>N = 3</code>, ordered <code>C'</code>, <code>C'_A</code>, <code>N</code>, ids, value proof, ring proof
+|-
+| <code>0x03</code>, <code>0x04</code>
+| reserved for The Switch
+|
+|
+|
+|-
+| <code>0x05</code>
+| reverse bridge, output record
+| as <code>0x02</code>
+| as <code>0x02</code>
+| 703 B for <code>N = 3</code>, ordered as <code>0x02</code>
+|}
+
+Records <code>0x01</code> to <code>0x04</code> are input records and <code>0x05</code> is an output record; a record of one kind in the field of the other is invalid.
+Records <code>0x01</code>, <code>0x02</code> and <code>0x05</code> are accepted from <code>H1</code>, and The Switch makes them invalid from <code>H2</code>.
+Reserved and unknown types are invalid.
+For every input record the node first recovers from the spent output its value commitment <code>C</code> or its explicit amount <code>v</code>, and its asset commitment <code>C_A</code> or its explicit asset <code>A</code>; for an output record, it takes them from the output itself.
+It writes <code>B</code> for the asset base of that output on <code>secp256k1</code>, <code>C_A</code> or <code>H_A</code>, and <code>B'</code> for its counterpart on P-521: the shadow <code>C'_A</code> of a record <code>0x02</code> or <code>0x05</code> for a confidential asset, <code>H'_A</code> otherwise.
+The amount <code>v</code> of a record is not subject to <code>MoneyRange</code>: any amount that the spent output's range proof allows can be migrated.
+
+'''Opening (<code>0x01</code>).'''
+The node checks <code>C_A = H_A + r_a G</code> if the asset is confidential, and <code>C = v B + r_v G</code> if the value is confidential.
+The input contributes <code>v H'_A</code> to the balance and <code>H'_A</code> to the surjection proofs.
+
+'''Cross-group bridge (<code>0x02</code>).'''
+The record proves, without revealing <code>v</code> or <code>A</code>, that its shadow commitments hide the same amount and asset as the spent output.
+Points enter its hashes in compressed SEC1 form, 33 bytes on <code>secp256k1</code> and 67 bytes on P-521.
+
+* ''Value proof'', present if the value is confidential. A Sigma protocol with aborts in the style of [https://eprint.iacr.org/2022/1593 Chase, Orrù, Perrin and Zaverucha] for the statement <code>C = v B + r_v G</code> on <code>secp256k1</code> and <code>C' = v B' + r'_v G'</code> on P-521 with a common integer <code>v</code>. Parameters: <code>v < 2^64</code> (<code>B_x = 64</code>), 128-bit challenge (<code>B_c = 128</code>), abort parameter <code>B_f = 56</code>. The proof is <code>c</code> (16 B), <code>sigma_v</code> (31 B, an integer in <code>[2^192, 2^248)</code>), <code>sigma_1</code> (32 B, below <code>n</code>) and <code>sigma_2</code> (66 B, below <code>n'</code>). The verifier checks these ranges, computes <code>R_1 = sigma_v B + sigma_1 G - c C</code> and <code>R_2 = sigma_v B' + sigma_2 G' - c C'</code>, and accepts if <code>c</code> equals the first 16 bytes of <code>H_{CT-P521/cross-value}(outpoint || B || C || B' || C' || R_1 || R_2)</code>. Since <code>2^248</code> is below both group orders, <code>sigma_v</code> is the same integer in both groups.
+* ''Asset ring proof'', present if the asset is confidential. A ring signature over the <code>N</code> candidate assets <code>A_0, ..., A_{N-1}</code>, <code>1 <= N <= 16</code>, proving knowledge of <code>a_1</code>, <code>a_2</code> and an index <code>k</code> with <code>C_A - H_{A_k} = a_1 G</code> and <code>C'_A - H'_{A_k} = a_2 G'</code>. It is an AOS ring: the proof is <code>e_0</code> (32 B) followed by <code>s_{1,j}</code> (32 B, below <code>n</code>) and <code>s_{2,j}</code> (66 B, below <code>n'</code>) for each member <code>j</code>. The verifier computes, for <code>j = 0, ..., N - 1</code>, <code>R_{1,j} = s_{1,j} G - e_j (C_A - H_{A_j})</code>, <code>R_{2,j} = s_{2,j} G' - e_j (C'_A - H'_{A_j})</code> and <code>e_{j+1} = H_{CT-P521/cross-asset}(outpoint || C_A || C'_A || H_{A_0} || H'_{A_0} || ... || H_{A_{N-1}} || H'_{A_{N-1}} || j || R_{1,j} || R_{2,j})</code> with <code>j</code> as 4 bytes big-endian, and accepts if <code>e_N = e_0</code>. Each <code>e_j</code> is reduced modulo <code>n</code> on <code>secp256k1</code> and used as an integer, below <code>n'</code>, on P-521.
+
+Every hash of the record commits to the spent outpoint; this separates the proofs of different inputs, while their soundness rests on the commitments they contain.
+The input contributes the shadow value commitment <code>C'</code>, or <code>v B'</code> if the value is explicit, to the balance, and <code>B'</code> to the surjection proofs.
+
+'''Reverse bridge (<code>0x05</code>).'''
+The record has the fields of a record <code>0x02</code> and is checked in the same way, with the S output's own commitments in place of the spent output's, and the outpoint of the output, the txid of the transaction and the output's index, in place of the spent outpoint.
+The txid does not cover witness data, so it is fixed before the record is made.
+The S output's version-1 range proof bounds its amount by <code>2^64</code>, which the value proof needs, as the spent output's range proof does for a record <code>0x02</code>.
+The output contributes the shadow value commitment <code>C'</code>, or <code>v B'</code> if the value is explicit, to the balance; a confidential asset needs the surjection proof of <code>C'_A</code> described in [[#surjection-proofs|Surjection proofs]].
+An S output with an explicit value and an explicit asset has no S field and needs no record.
+
+<span id="script-introspection"></span>
+====Script introspection====
+
+<code>OP_INSPECTINPUTVALUE</code>, <code>OP_INSPECTINPUTASSET</code>, <code>OP_INSPECTOUTPUTVALUE</code>, <code>OP_INSPECTOUTPUTASSET</code> and <code>OP_INSPECTINPUTISSUANCE</code> push a P field as its 66-byte x coordinate followed by its 1-byte prefix (<code>0x0c</code>/<code>0x0d</code> or <code>0x0e</code>/<code>0x0f</code>), in the same order as for S fields today.
+Both items are below <code>MAX_SCRIPT_ELEMENT_SIZE</code>.
+Scripts that compare the prefix with <code>0x08</code>/<code>0x09</code> or <code>0x0a</code>/<code>0x0b</code>, or that use the 32-byte body with <code>secp256k1</code> opcodes such as <code>OP_ECMULSCALARVERIFY</code> or <code>OP_TWEAKVERIFY</code>, do not accept P fields.
+
+<span id="simplicity"></span>
+====Simplicity====
+
+The Elements Simplicity environment stores asset and value commitments as 33 bytes (<code>env.h</code>) and its jets return them as <code>secp256k1</code> points.
+From <code>H1</code>:
+
+# <code>rawElementsOutput</code>, <code>rawElementsInput</code> and its issuance fields carry the full 67-byte P field.
+# Wherever a value or asset enters a hash (<code>output_amounts_hash</code>, <code>input_amounts_hash</code>, <code>issuance_asset_amounts_hash</code>, <code>issuance_token_amounts_hash</code> and the hashes built from them, including <code>sig_all_hash</code>), a P field contributes its 67-byte encoding with its own prefix, which keeps each contribution self-delimiting; explicit and S fields contribute what they contribute today.
+# <code>output_amount</code>, <code>output_asset</code>, <code>input_amount</code>, <code>input_asset</code>, <code>issuance_asset_amount</code>, <code>issuance_token_amount</code>, <code>current_issuance_asset_amount</code>, <code>current_issuance_token_amount</code> and every other jet that returns a confidential value or asset as a point MUST fail when the field is a P field, since the Simplicity type of such a point is a <code>secp256k1</code> point. New jets for P fields are left to the Simplicity specification.
+
+The Simplicity specification and its implementation must adopt these rules before <code>H1</code>.
+
+<span id="relay-policy"></span>
+===Relay policy===
+
+[https://github.com/ElementsProject/ELIPs/blob/main/elip-0200.mediawiki ELIP 200] discounts the weight of confidential transactions (<code>GetDiscountTransactionWeight</code>): it charges each confidential field as its explicit counterpart and does not charge range and surjection proofs.
+P fields and their proofs are discounted the same way: a P value commitment is charged as 9 bytes and a P asset commitment as 33 bytes.
+Migration records are witness data and are not charged under the discount, so that moving funds costs no more than an ordinary transaction; this is the first discount for witness data of inputs, which ELIP 200 does not have.
+<code>MAX_STANDARD_TX_WEIGHT</code> and <code>MAX_BLOCK_WEIGHT</code> are unchanged and measured on the undiscounted weight.
+
+===Wallet===
+
+====Blinding on P-521====
+
+Wallets blind P outputs with the algorithms of <code>secp256k1-zkp</code> moved to P-521, with one change: every asset blinder is <code>hash_to_field(sigma)</code> for a uniformly random 32-byte blinder seed <code>sigma</code>, which the range-proof message carries in place of the blinder.
+Value blinders are uniform modulo <code>n'</code>, except for the last one, which balances the transaction (<code>secp256k1_pedersen_blind_generator_blind_sum</code> on P-521).
+The range-proof seed <code>eta</code> of a P output is the shared secret <code>K</code> of its HKE nonce: the sender computes <code>(K, (E_bytes, c)) := HKE.Encaps(B_bytes, ek)</code> of HKE v2 for the recipient's address and writes the nonce as [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions] specifies.
+
+<span id="key-expansion-of-version-2"></span>
+====Key expansion of version 2====
+
+<code>secp256k1_rangeproof_sign</code> takes every value it chooses freely from a key expansion, <code>secp256k1_rangeproof_genrand</code>: the blinders <code>x_i</code> of all rings but the last, and one ''pad'' for every position of every ring.
+The blinder of the last ring is the value blinder minus the sum of the others.
+At a position that is not the true one, the response is the pad XORed with the ''message'' of the position, and at the true position the Borromean nonce is.
+The message holds the asset id and the asset blinder in ring 0 and the amount encoding <code>0x80 || 0^7 || u || u || u</code> in one position of the last ring, with <code>u = v - min</code> for the amount <code>v</code> and the minimum value <code>min</code> of the header (version 1 also divides by <code>10^e</code> for an exponent <code>e</code>, which version 2 does not allow); the other positions carry zero.
+<code>secp256k1_rangeproof_rewind</code> derives the same values again to recover the amount, the value blinder and the message.
+In version 1, <code>genrand</code> is an RFC 6979 HMAC-DRBG seeded with <code>eta || ser(C) || ser(H) || header</code>, where <code>H</code> is the value generator and <code>ser</code> is <code>secp256k1_rangeproof_serialize_point</code>.
+
+Wallets MUST create version-2 proofs with the following key expansion, where <code>SB = 66</code> is the size of a scalar, <code>n_r</code> the number of rings, <code>w_i</code> the number of positions of ring <code>i</code>, and <code>W = w_0 + ... + w_{n_r - 1}</code>:
+
+<pre>X        := ser(C') || ser(H) || header           // header starts with 0x02; H = C'_A, or H'_A if the asset is explicit
+L        := (W + n_r - 1) * SB                     // bytes
+stream   := KMAC128(eta, X, 8 L, "Liquid/rangeproof/genrand/v1")
+val(t)   := stream[t SB : (t + 1) SB] with the top 7 bits cleared
+pad_i,j  := val(w_0 + ... + w_{i-1} + j)          // all pads first, ring by ring
+x_i      := int(val(W + i))                        // i < n_r - 1, then the blinders</pre>
+
+This is the KMAC-based key derivation function of [https://csrc.nist.gov/pubs/sp/800/108/r1/upd1/final NIST SP 800-108r1] with key <code>eta</code>, context <code>X</code> and label the customization string.
+Nothing is discarded and nothing is drawn again.
+If some <code>x_i</code> is zero or not below <code>n'</code>, or some pad XORed with its message is zero or not below <code>n'</code>, signing fails, as an invalid pad makes it fail today, and the wallet creates the output with another nonce; this happens with probability below <code>2^-250</code>.
+
+A position holds 66 bytes, and a message item shorter than that is placed at its end, after zero bytes:
+
+{| class="wikitable"
+|-
+! Position
+! Message
+|-
+| ring 0, position 0
+| `0^34
+|-
+| ring 0, position 1
+| `0^34
+|-
+| last ring, the highest position that is not the true one
+| `0^34
+|-
+| every other position
+| <code>0^66</code>
+|}
+
+As in version 1, the last ring carries no amount encoding if it has a single position.
+Only the key expansion and the blinder seed in place of the asset blinder differ from <code>secp256k1_rangeproof_sign</code>; [[#why-a-new-key-expansion|Rationale]] explains the first and [[#why-the-asset-blinder-is-a-seed|Why the asset blinder is a seed]] the second.
+
+====Recovering an output====
+
+A recipient computes <code>eta := HKE.Decaps((E_bytes, c), msk)</code> from the HKE nonce and runs <code>secp256k1_rangeproof_rewind</code> on P-521 with the key expansion of version 2.
+As today, the rewind finds the amount in the amount encoding of the last ring, the value blinder from the nonce of the last ring's true position, and <code>A</code> and <code>sigma</code> in ring 0, and checks the value commitment.
+The wallet then checks <code>C'_A = H'_A + hash_to_field(sigma) G'</code>, and keeps <code>sigma</code>, which it needs to reissue if the output holds a reissuance token.
+
+<span id="addresses"></span>
+====Addresses====
+
+A P output can be recovered only by a wallet that implements this document, so the sender needs to know that the recipient's wallet does.
+A P output needs an HKE nonce, so only an [https://github.com/ElementsProject/ELIPs/pull/49 HKE confidential address] can receive one, and every HKE confidential address does: its <code>hke_version</code> <code>0x02</code> also tells the sender that the recipient accepts P outputs.
+A wallet that hands out HKE confidential addresses MUST recover P outputs paid to them from <code>H1</code>, when HKE nonces become valid ([[#activation|Activation]]); before <code>H1</code> an HKE confidential address cannot be paid at all.
+From <code>H1</code>, wallets SHOULD pay confidential payments to HKE confidential addresses with P outputs; change and self-payments may always be P outputs.
+[[#why-hke-addresses-accept-p-outputs|Why HKE addresses accept P outputs]] explains why there is no separate signal.
+
+A classical confidential address carries no <code>ek</code>, so it cannot receive a P output.
+A sender whose funds are in P pays one, until <code>H2</code>, with an S output and a [[#migration-records|reverse bridge]], or with an explicit output.
+The recipient recovers such an S output as today, with its classical nonce, but its software must parse the new serialization of the transaction that creates it.
+Once The Switch activates, every confidential payment is a P output, so every wallet that receives confidential payments must have upgraded by then.
+
+====Moving funds====
+
+Wallets SHOULD move every S output into P outputs before <code>H2</code>, with a record <code>0x02</code>, which keeps amount and asset hidden, and a candidate set of at least three assets when the wallet holds assets other than L-BTC.
+A record <code>0x01</code> reveals amount and asset and suits wallets that cannot build a bridge.
+After <code>H2</code>, S outputs can be spent only with a switch opening, which reveals amount and asset, and some outputs not at all (The Switch); wallets MUST warn their users about both before <code>H2</code>.
+A wallet that moves all its funds before its counterparties have upgraded can still pay them confidentially until <code>H2</code>, with S outputs and reverse bridges; it SHOULD choose a candidate set of at least three assets for them, as for records <code>0x02</code>.
+Paying an S output to an address of its own, or to an HKE confidential address, defeats the move and SHOULD NOT be done.
+
+Wallets SHOULD batch their S inputs and avoid one-to-one moves, which let an observer link a revealed amount to a P output by elimination.
+The P outputs of a move usually go to the wallet itself, so wallets SHOULD give them HKE nonces, which protect the moved amounts against harvest-now-decrypt-later attacks as well.
+
+<span id="pset"></span>
+====PSET====
+
+P fields do not fit the PSET fields for commitments (33 bytes) and blinders (32 bytes), and migration records have no field.
+A PSET with a P field or a migration record therefore requires a new PSET version, with per-output fields for the requested domain and P commitments, 66-byte value blinders, 32-byte asset blinder seeds, P-521 explicit-value and explicit-asset proofs, a per-input field for the migration record and for the data its creator needs, and a per-output field for the reverse bridge of an S output.
+Field identifiers are left to a PSET extension, which must ensure that:
+
+* the creator records the domain of every confidential output, and a blinder refuses to blind an output requested in P into S, or an S output of a P-domain transaction without its reverse bridge;
+* merging rejects copies that disagree on the domain of an output or on a migration record;
+* signers verify the blinding of P outputs they are asked to sign as they do for S outputs today, which requires P-521 arithmetic in signing devices.
+
+The raw-transaction interface (<code>blindrawtransaction</code> and related calls) needs a way to request the domain of each output as well.
+
+<span id="activation"></span>
+===Activation===
+
+This document proposes a fixed height <code>H1</code> per network, at which P fields, P-domain transactions, range-proof versions and migration records become valid.
+The Switch makes switch openings and range-proof digests valid from the same height and proposes the later height <code>H2</code>.
+[https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions] activates at the same height: its activation height <code>H</code> is <code>H1</code>.
+
+HKE cannot activate later, since confidential P outputs need HKE nonces from their first block.
+It could activate earlier, but only as a hard fork of its own, which would protect the seeds of the S outputs created between its height and <code>H1</code>, at the cost of a second upgrade of every node, signer and wallet.
+In one hard fork, block signers, functionaries and nodes upgrade once, and wallets and signing devices add P-521 arithmetic once, for the commitments, the proofs and the key exchange alike.
+
+Deserialization has no access to the height, so an upgraded node parses P fields and records at every height and enforces activation in contextual validation:
+
+* A block at a height below <code>H1</code> MUST be rejected if any of its transactions contains a P field, a migration record or transaction flag <code>0x02</code> or <code>0x04</code>.
+* A transaction with a P field or a migration record MUST NOT be accepted to the mempool unless the next block's height is at least <code>H1</code>. After a reorganization, a node MUST remove transactions that the new tip makes invalid.
+
+Block signers, functionaries and validating nodes MUST upgrade before <code>H1</code>.
+Wallets, signing devices, explorers and other transaction parsers need the new encodings from <code>H1</code> and must be able to create P outputs by <code>H2</code>.
+
+===Implementation requirements===
+
+* '''P-521 library.''' The algorithms of <code>secp256k1-zkp</code> used by CT (generators, Pedersen commitments, blinding sums, version-2 range proofs, surjection proofs, and the [[#migration-records|cross-group proofs]]) are needed on P-521, constant-time on the prover side.
+* '''Validation cost.''' A version-2 range proof costs about 210 scalar multiplications to verify, as on <code>secp256k1</code>, about half of them with a fixed base, but each one is an order of magnitude more expensive; in the reference prototype a P-521 multiplication is about 14 times slower than a <code>secp256k1</code> one, and a proof takes about 110 ms to verify. The worst case is a block full of P outputs, with their HKE nonces about 284 of them, which an optimized library must validate well within the block interval; implementations SHOULD verify range proofs in parallel, as Elements already queues them. Records <code>0x02</code> and <code>0x05</code> cost about 2 ms for the value proof and 3.6 ms for an asset ring with <code>N = 3</code> in the reference prototype, and SHOULD be verified in the same queue.
+* '''Coin size.''' A confidential P coin is 68 bytes larger than an S coin; memory accounting of the coin cache and the mempool MUST include this.
+
+<span id="security-and-privacy"></span>
+==Security and privacy==
+
+This document targets 128-bit security: its hashes, Borromean challenges and key expansion are at that level, and P-521 adds nothing beyond it.
+
+'''Supply.'''
+While discrete logarithms on <code>secp256k1</code> are hard, S-domain transactions and records <code>0x01</code>, <code>0x02</code> and <code>0x05</code> are sound, and P-domain transactions are sound under discrete logarithms on P-521.
+The cross-group value proof is sound because the range proof of the S output, the spent output for a record <code>0x02</code> and the created output for a record <code>0x05</code>, bounds its amount.
+Two accepting transcripts with challenges <code>c != c*</code> give <code>Δσ_v ≡ Δc · v_1 (mod n)</code> and <code>Δσ_v ≡ Δc · v_2 (mod n')</code>, with <code>|Δσ_v| < 2^248</code> and <code>|Δc| < 2^128</code>.
+The range proof of the S output gives <code>v_1 < 2^64</code>, so <code>Δσ_v = Δc · v_1</code> over the integers, and hence <code>v_2 ≡ v_1 (mod n')</code>: the shadow commitment needs no range proof of its own.
+The abort probability is <code>2^-56</code> for every amount, and an accepted <code>sigma_v</code> is uniform on <code>[2^192, 2^248)</code>, so the proof is perfectly simulatable.
+An adversary who solves discrete logarithms on <code>secp256k1</code> can open any S commitment to any amount and asset, and prove the cross-group equality for it, so neither record binds anything against it.
+Before <code>H2</code> that adds no risk, since the same adversary can inflate within the S domain and migrate later; after <code>H2</code> it would be an open mint, which is why The Switch ends these records.
+A record <code>0x05</code> moves value out of P, so on its own it cannot inflate P; a break of <code>secp256k1</code> lets its creator lose value, or put it into S fields that are already unsound.
+A break before <code>H2</code> stays undetectable whatever the records, so the plan depends on <code>H2</code> preceding a practical attack.
+
+'''P-521.'''
+P-521 falls to a quantum computer as <code>secp256k1</code> does.
+A P output is a coincidental switch commitment like an S output, so a later switch can open it, and The Switch describes how, including a private switch proof that the key expansion of version 2 makes small enough to consider.
+
+'''Privacy.'''
+A record <code>0x01</code> reveals the amount and the asset of its input, and through the balance it may reveal more: if a migration transaction has one revealed input and one P output, the output's amount is the input's amount minus the fee.
+A record <code>0x02</code> or <code>0x05</code> reveals that the asset is one of the <code>N</code> candidates and nothing about the amount: the shadow value commitment is perfectly hiding and the value proof is statistically zero-knowledge.
+A record <code>0x05</code> also marks its output as paid from P.
+P value commitments are perfectly hiding, as S value commitments are.
+P asset commitments are only computationally hiding, because their blinders come from 256-bit seeds: an adversary who solves discrete logarithms on P-521 learns <code>r_a</code> for each candidate asset and must then find a seed with <code>hash_to_field(sigma) = r_a</code>, which takes about <code>2^256</code> hash evaluations, or <code>2^128</code> with Grover's algorithm.
+The confidentiality of P outputs against quantum adversaries depends on the nonce as well, which is why they carry only HKE nonces, whose classical component rests on P-521.
+
+==Rationale==
+
+===Why P-521, and why Back-Maxwell range proofs===
+
+P-521 is one of the two curves the NSA advisory keeps and the one discussed for Bitcoin; P-384 would give smaller proofs and faster verification and fits the same specification with other constants.
+The range proof remains a Back-Maxwell proof because only it carries a coincidental switch commitment: its prover derives all its randomness from the seed, so the proof and the seed bind the amount after a break.
+A Bulletproofs-based CT on P-521 would have range proofs about six times smaller, but no switch path that keeps amounts hidden, so the next migration would again have to reveal them or add a deliberate switch commitment.
+
+===Why version 2 restricts its parameters===
+
+Exponent 0 and at least two rings give every version-2 proof the shape that a later switch relies on: ring 0 can carry the asset id and the blinder seed, which a single ring cannot, and the amount is the sum of the digits without a scale factor.
+A scan of Liquid found no unspent confidential output with a single ring or a non-zero exponent, so wallets lose nothing they use.
+The mantissa stays free, since amounts of issued assets may need all 64 bits, and so does the minimum value.
+
+===Why a version byte===
+
+A version keeps the format of a range proof self-describing within its group, so that a later version on P-521, with another key expansion or another proof, needs no guessing from lengths.
+Hashing the version byte with the header binds a proof to its version, so a proof of one version cannot be read as a proof of another.
+Version 1 has no byte, so that every existing proof stays valid as it is.
+
+<span id="why-a-new-key-expansion"></span>
+===Why a new key expansion===
+
+A switch that keeps amounts hidden proves the switch opening in zero knowledge, and most of that statement is the replay of the key expansion.
+The expansion of version 1 is sequential, one HMAC-DRBG <code>generate</code> call per value: 1242 SHA-256 compressions for a 52-bit proof on <code>secp256k1</code>, and it would be 1860 on P-521.
+KMAC128 with the pads first makes the statement for a 52-bit P-521 output 21 times smaller than that, 1.95 M instead of 40.6 M AND gates; The Switch gives the measurements.
+Only the prover's free values change, which verification never sees, so the proof format, its verification and its rewinding stay those of <code>secp256k1-zkp</code>, and the binding proof of coincidental switch commitments, which models the key expansion as a random oracle, holds for KMAC128 as it holds for RFC 6979.
+KMAC128 is a key derivation function standardized in SP 800-108r1, and its output has fixed positions: nothing is discarded or drawn again, so the statement does not depend on the witness.
+
+===Why the cross-group bridge===
+
+It is the only way in this document to move funds without revealing them, and it is cheap: 145 bytes for the value proof and <code>32 + 98 N</code> bytes for the asset ring, and 2 to 3 ms to verify in the reference prototype.
+The bit-decomposition proofs usually proposed for cross-group equality need tens of kilobytes for the same statement.
+Its soundness rests on <code>secp256k1</code>, which is acceptable only while the S domain itself is trusted.
+
+The reverse bridge is the same proof for an output.
+Without it, a wallet that has moved its funds to P could pay a recipient whose wallet does not implement P-521 only with explicit outputs until <code>H2</code>; with it, such a recipient needs only a parser for the new serialization, not P-521 arithmetic, and the payment stays confidential.
+Whether to accept such payments is the recipient's choice: its address decides between an S and a P output, and S outputs face The Switch at <code>H2</code>.
+
+<span id="why-hke-addresses-accept-p-outputs"></span>
+===Why HKE addresses accept P outputs===
+
+A separate signal, such as a second <code>hke_version</code> with the same parameters, would let a wallet adopt HKE without this document, but it would also need an exception in [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions], whose <code>hke_version</code> names a parameter set, and a second address for the same keys.
+HKE activates at <code>H1</code> with this document, so no HKE confidential address can be paid before P outputs exist, and HKE v2 already needs P-521 arithmetic; what a wallet adds for P outputs is the version-2 range proof and the P-521 commitments.
+Every HKE confidential address accepting P outputs keeps one address format and lets every sender that knows HKE pay in P.
+The cost is that a wallet cannot adopt HKE without implementing this document.
+
+<span id="why-hke-nonces-only"></span>
+===Why HKE nonces only===
+
+A classical nonce exposes the seed, and with it the amount and asset, to an adversary who solves discrete logarithms on <code>secp256k1</code>, which is the event this document prepares for.
+An HKE nonce of HKE v2 rests on P-521 and <code>ML-KEM-768</code> instead, so a P output depends on <code>secp256k1</code> for neither its supply nor its confidentiality.
+Making it a consensus rule rather than a recommendation costs nothing, since every recipient of a P output has an HKE confidential address, and lets a node check the property by the nonce prefix.
+An output whose value is explicit has no range proof to seed, and [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions] gives it no HKE nonce.
+
+<span id="why-the-asset-blinder-is-a-seed"></span>
+===Why the asset blinder is a seed===
+
+A reissuance proves knowledge of the asset blinder of the token input through <code>assetBlindingNonce</code>, which has 32 bytes, while a P-521 blinder has 66.
+Deriving every P asset blinder from a 32-byte seed, and carrying the seed in the range-proof message, keeps the serialization and the asset-id derivation of issuances unchanged and lets every recipient of a token, or the same wallet after a restore, reissue.
+A rule for token outputs alone would not work, since a sender does not know whether an asset is a reissuance token.
+The cost is that P asset commitments are computationally rather than perfectly hiding, at about 128-bit security against quantum adversaries ([[#security-and-privacy|Security and privacy]]); a wider reissuance field, or the 66-byte blinder in a new witness field, would keep perfect hiding at the cost of a new serialization.
+As a side effect, an opener of a P output reveals a seed rather than a blinder, so claiming another asset after a break needs a preimage of <code>hash_to_field</code> (The Switch).
+
+===Cost===
+
+{| class="wikitable"
+|-
+!
+! S output
+! P output
+|-
+| Value and asset commitments
+| 66 B
+| 134 B
+|-
+| Range proof, 52 bits
+| 4174 B
+| 8561 B
+|-
+| Surjection proof, 3 inputs
+| 131 B
+| 233 B
+|-
+| Output with a classical nonce
+| 4797 WU
+| not allowed
+|-
+| Output with an HKE nonce
+| 9285 WU
+| 14046 WU
+|-
+| Confidential outputs per block, HKE nonce
+| 430
+| 284
+|}
+
+==Backwards Compatibility==
+
+Nodes that have not upgraded reject transactions with P fields or the new transaction flag; see [[#activation|Activation]].
+After <code>H1</code>:
+
+* '''S and P outputs coexist''' until <code>H2</code>; wallets that have not upgraded can still create and receive S outputs, including S outputs paid from P through a reverse bridge, if they can parse the new serialization.
+* '''Range proofs of S fields''' are unchanged; only proofs of P fields carry a version byte.
+* '''Covenants''' that read commitments through introspection or Simplicity and require <code>secp256k1</code> points cannot be satisfied by P outputs; once The Switch activates, they can only be satisfied with explicit outputs, so their authors must move such funds before <code>H2</code>. A Simplicity program that calls a jet returning a commitment for an input or output that holds a P field fails, so a program without another branch cannot spend into P at all.
+* '''The UTXO set format changes''': P coins are larger.
+* '''PSET''' needs a new version for P fields and migration records.
+* '''HKE''' is mandatory for confidential P outputs, so wallets that receive them implement HKE v2 of [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions], and a wallet that hands out HKE confidential addresses implements this document.
+* '''Signing devices''' need P-521 arithmetic to verify the blinding of P outputs.
+
+==Test Vectors and Reference Code==
+
+The Rust crate in [[elip-p521-confidential-transactions|<code>elip-p521-confidential-transactions</code>]] contains a prototype of version-2 range proofs (prove, verify, rewind, with the blinder seed in the message), a signer that reproduces <code>secp256k1_rangeproof_sign</code> byte for byte for version 1, and the cross-group value and asset proofs of records <code>0x02</code> and <code>0x05</code> with the transcripts specified above; a record <code>0x05</code> is the same proof for the outpoint of the new output.
+Its tests check that proofs of both versions verify and rewind, that version-2 proofs start with the version byte and are rejected with another one, that the rewound seed gives the asset blinder, that the KMAC128 expansion matches the samples of SP 800-185, and that bridge proofs are bound to their outpoint.
+<code>cargo run --release --bin report</code> prints the measurements that this document quotes, and [[elip-p521-confidential-transactions/MIGRATION.md|<code>MIGRATION.md</code>]] there summarizes the migration.
+It is a research prototype, not constant-time, and not an Elements implementation; test vectors for encodings and records are still to be written.
+
+==Acknowledgements==
+
+We admit the usage of Anthropic's Claude AI models that assisted with drafting, prototyping and review.
+All AI generated content and feedback has been carefully verified by authors.
