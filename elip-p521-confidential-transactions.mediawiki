@@ -34,13 +34,13 @@ This document and its reference code are licensed under the BSD-2-Clause License
 On 2 December 2026 the US government and large US technology companies called for a faster move away from today's public-key cryptography:
 
 * The NSA advised owners, operators and vendors of national security systems to &quot;immediately accelerate&quot; their transition to post-quantum cryptography, citing discoveries that frontier AI companies had disclosed to the government, and its advisory ''Immediate Actions to Push Toward Post-Quantum'' asks them to flag elliptic curves other than P-384 and P-521 in their inventories ([https://www.csoonline.com/article/4256210/ CSO Online]).
-* The Office of the National Cyber Director, the NSA and CISA assessed in a joint statement that these AI advances pose no immediate and widespread threat to cryptography in use, but urged industry and government to &quot;expeditiously upgrade&quot; their infrastructure ([https://www.whitehouse.gov/wp-content/uploads/2026/12/Encryption-Statement.pdf joint statement]).
-* Amazon, Anthropic, Apple, Cloudflare, Google, Microsoft, OpenAI and Oracle backed this guidance in a joint statement that urges organizations to adopt the NIST post-quantum standards and to &quot;accelerate the migration as soon as possible&quot; ([https://openai.com/index/joint-statement-post-quantum-cryptography/ joint statement]).
+* The Office of the National Cyber Director, the NSA and CISA assessed in a joint statement that these AI advances pose no immediate and widespread threat to cryptography in use, but urged industry and government to &quot;expeditiously upgrade&quot; their infrastructure ([https://www.whitehouse.gov/wp-content/uploads/2026/12/Encryption-Statement.pdf White House]).
+* Amazon, Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI and Oracle backed this guidance in a joint statement that urges organizations to adopt the NIST post-quantum standards and to &quot;accelerate the migration as soon as possible&quot; ([https://openai.com/index/joint-statement-post-quantum-cryptography/ OpenAI]).
 
 None of these documents names the affected algorithms, and no attack has been published.
 According to The New York Times, Anthropic found a serious attack on the mathematics of elliptic-curve cryptography in October and OpenAI largely replicated it in November; the attack needs no quantum computer, and one source said it affects only a weaker variant of elliptic-curve cryptography ([https://www.nytimes.com/2026/12/07/us/politics/nsa-encryption-ai.html The New York Times]).
-A later report put the cost of the attack at hundreds of millions to billions of dollars, within reach of states ([https://cryptobriefing.com/anthropic-ai-encryption-attack-cost-billions Crypto Briefing]).
-Whether <code>secp256k1</code> is affected is not known; Bitcoin developers have proposed an output type that does not rely on it, citing eroding confidence in the hardness of discrete logarithms on it ([https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338 Delving Bitcoin]), and argue that Bitcoin should assume the bad case and move off <code>secp256k1</code> quickly, with P-521 discussed as an interim curve ([https://delvingbitcoin.org/t/why-bitcoin-needs-to-move-off-secp256k1-quickly/3588 Delving Bitcoin]).
+A later report of the same newspaper put the cost of the attack at hundreds of millions to billions of dollars ([https://cryptobriefing.com/anthropic-ai-encryption-attack-cost-billions Crypto Briefing]), which would be within reach of states.
+Whether <code>secp256k1</code> is affected is not known; Bitcoin developers have proposed an output type that does not rely on it, citing eroding confidence in the hardness of discrete logarithms on it ([https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338 Delving Bitcoin, ''Design for a Bitcoin cryptography upgrade'']), and argue that Bitcoin should assume the bad case and move off <code>secp256k1</code> quickly, with P-521 discussed as an interim curve ([https://delvingbitcoin.org/t/why-bitcoin-needs-to-move-off-secp256k1-quickly/3588 Delving Bitcoin, ''Why Bitcoin needs to move off secp256k1 quickly'']).
 
 For CT the consequence does not depend on the nature of the attack.
 A CT transaction is valid when its commitments add up, <code>sum C_in = sum C_out</code>, and its range and surjection proofs verify; an adversary who can solve discrete logarithms on <code>secp256k1</code> satisfies all three for any amounts.
@@ -48,7 +48,7 @@ Unlike a theft, such inflation is invisible: confidential amounts are never reve
 
 Liquid therefore needs a group in which new outputs stay confidential and sound, and a way to move the existing outputs into it before <code>secp256k1</code> falls.
 P-521 is one of the two curves that the NSA advisory keeps, and the one discussed for Bitcoin.
-Pedersen commitments, Back-Maxwell range proofs and surjection proofs carry over to it as they are, so the specification, the code and the wallets change as little as possible.
+Pedersen commitments, Back-Maxwell range proofs and surjection proofs ([https://blockstream.com/bitcoin17-final41.pdf Confidential Assets], §3.1 and §4.1) carry over to it as they are, so the specification, the code and the wallets change as little as possible.
 P-521 is itself broken by a quantum computer, so this is an interim step, and the new range-proof version is designed to keep a later switch away from P-521 possible without revealing amounts.
 
 This proposal protects supply integrity only.
@@ -80,7 +80,7 @@ The Switch adds, also from <code>H1</code>, the ''switch opening'', which stays 
 ! What happens
 |-
 | <code>H1</code>
-| this document, The Switch and [https://github.com/ElementsProject/ELIPs/pull/49 HKE], one hard fork
+| this document, The Switch and [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions], one hard fork
 | P-521 commitments and proofs, range-proof versions, records <code>0x01</code>, <code>0x02</code> and <code>0x05</code>; switch openings (record <code>0x03</code>) and range-proof digests; HKE nonces, required on P outputs
 |-
 | <code>H1</code> to <code>H2</code>
@@ -156,15 +156,15 @@ This document makes the following changes:
 
 ===Notation===
 
-* <code>G</code> is the generator of <code>secp256k1</code> and <code>G'</code> the standard generator of P-521; <code>n</code> and <code>n'</code> are their group orders, and <code>p'</code> is the prime of the field of P-521. Points of P-521 are encoded in compressed SEC1 form, 67 bytes; its scalars as 66-byte big-endian integers below <code>n'</code>. An encoded x coordinate MUST be below <code>p'</code> and an encoded scalar below <code>n'</code>, so that every point and scalar has one encoding.
-* <code>H_A</code> is the asset generator of asset id <code>A</code> on <code>secp256k1</code> (<code>secp256k1_generator_generate</code>), and <code>H'_A</code> its P-521 counterpart: <code>H'_A := hash_to_curve(A)</code> with the suite <code>P521_XMD:SHA-512_SSWU_RO_</code> of [https://www.rfc-editor.org/rfc/rfc9380 RFC 9380] and the domain separation tag <code>Liquid-CT-P521-V0-asset-generator_P521_XMD:SHA-512_SSWU_RO_</code>.
-* <code>hash_to_field(x)</code> is <code>hash_to_field</code> of RFC 9380 into the scalars of P-521, with <code>expand_message_xmd</code> and SHA-512, 98 bytes reduced modulo <code>n'</code>, and the domain separation tag <code>Liquid-CT-P521-V0-asset-blinder</code>.
+* <code>G</code> is the generator of <code>secp256k1</code> ([https://www.secg.org/sec2-v2.pdf SEC2], §2.4.1) and <code>G'</code> the standard generator of P-521 ([https://csrc.nist.gov/pubs/sp/800/186/final NIST SP 800-186], §3.2.1.5); <code>n</code> and <code>n'</code> are their group orders, and <code>p'</code> is the prime of the field of P-521. Points of P-521 are encoded in compressed SEC1 form ([https://www.secg.org/sec1-v2.pdf SEC1], §2.3.3), 67 bytes; its scalars as 66-byte big-endian integers below <code>n'</code>. An encoded x coordinate MUST be below <code>p'</code> and an encoded scalar below <code>n'</code>, so that every point and scalar has one encoding.
+* <code>H_A</code> is the asset generator of asset id <code>A</code> on <code>secp256k1</code> (<code>secp256k1_generator_generate</code>), and <code>H'_A</code> its P-521 counterpart: <code>H'_A := hash_to_curve(A)</code> with the suite <code>P521_XMD:SHA-512_SSWU_RO_</code> of [https://www.rfc-editor.org/rfc/rfc9380 RFC 9380] (§8.4) and the domain separation tag <code>Liquid-CT-P521-V0-asset-generator_P521_XMD:SHA-512_SSWU_RO_</code>.
+* <code>hash_to_field(x)</code> is <code>hash_to_field</code> of [https://www.rfc-editor.org/rfc/rfc9380 RFC 9380] (§5.2) with count 1 into the scalars of P-521: 98 bytes of <code>expand_message_xmd</code> (§5.3.1) with SHA-512 and the domain separation tag <code>Liquid-CT-P521-V0-asset-blinder</code>, reduced modulo <code>n'</code>. The 98 bytes are the length <code>L</code> that RFC 9380 gives for P-521 (§8.4), and <code>HashToScalar</code> of [https://www.rfc-editor.org/rfc/rfc9497 RFC 9497] for P521-SHA512 (§4.5) is the same function with another tag.
 * Every asset blinder on P-521 is derived from a 32-byte ''blinder seed'' <code>sigma</code>: <code>r_a := hash_to_field(sigma)</code>. A blinded asset commitment on P-521 is <code>C'_A = H'_A + r_a G'</code>, and a value commitment is <code>C' = v C'_A + r_v G'</code> with <code>r_v</code> below <code>n'</code>, as on <code>secp256k1</code>.
-* <code>H_t(x)</code> is the BIP340-style tagged SHA-256 hash with tag <code>t</code>.
+* <code>H_t(x)</code> is the tagged SHA-256 hash of [https://github.com/bitcoin/bips/blob/master/bip-0340.mediawiki BIP340] with tag <code>t</code>.
 * <code>KMAC128(K, X, L, S)</code> is KMAC128 of [https://csrc.nist.gov/pubs/sp/800/185/final NIST SP 800-185] with key <code>K</code>, input <code>X</code>, output length <code>L</code> in bits and customization string <code>S</code>.
 * An ''S field'' is a value or asset commitment on <code>secp256k1</code>, a ''P field'' one on P-521. An ''S output'' has an S field; a ''P output'' has a P field.
 * An outpoint is encoded as its 32-byte txid followed by its 4-byte output index in little-endian; integers in records are big-endian.
-* A ''classical nonce'' and an ''HKE nonce'' are as in [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions]: a 33-byte <code>secp256k1</code> point, and a P-521 point with an <code>ML-KEM-768</code> ciphertext, 1155 bytes, of HKE v2.
+* A ''classical nonce'' and an ''HKE nonce'' are as in [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions]: a 33-byte <code>secp256k1</code> point, and a P-521 point with an <code>ML-KEM-768</code> ciphertext, 1155 bytes, of HKE v2. <code>HKE.Encaps</code> and <code>HKE.Decaps</code> are those of [https://github.com/ElementsProject/ELIPs/pull/46 Hybrid Key Encapsulation], for the parameter set HKE v2.
 * Weight is measured in weight units (WU).
 * Elements classes, functions and files named in this document refer to the Elements code base of [https://github.com/ElementsProject/ELIPs/pull/49 Hybrid Key Exchange for Confidential Transactions].
 
@@ -246,7 +246,7 @@ In a P-domain transaction:
 A range proof starts with a header: the flags and exponent, the mantissa, and an optional minimum value, as written by <code>secp256k1_rangeproof_sign</code>.
 This document gives range proofs a version:
 
-* '''Version 1''' is the range proof of <code>secp256k1-zkp</code> on <code>secp256k1</code>, with no version byte. Every range proof of an S field is a version-1 proof, and nothing about it changes.
+* '''Version 1''' is the range proof of [https://github.com/BlockstreamResearch/secp256k1-zkp <code>secp256k1-zkp</code>] on <code>secp256k1</code>, with no version byte. Every range proof of an S field is a version-1 proof, and nothing about it changes.
 * '''Version 2''' is the same proof on P-521, preceded by the version byte <code>0x02</code>, with exponent 0 and at least two rings. Every range proof of a P field MUST be a version-2 proof.
 
 A version-2 proof is verified as <code>secp256k1_rangeproof_verify</code> verifies a version-1 proof, with four changes:
@@ -262,7 +262,7 @@ A node MUST reject a proof of a P field whose first byte is not <code>0x02</code
 A 52-bit proof is 8561 bytes and a 64-bit proof at most 10541 bytes; a node MUST reject a longer proof.
 A further version is a further consensus change with its own activation.
 
-The version also names the key expansion from which the prover derives its randomness: RFC 6979 for version 1, as in <code>secp256k1-zkp</code>, and KMAC128 for version 2, as [[#key-expansion-of-version-2|specified below]].
+The version also names the key expansion from which the prover derives its randomness: [https://www.rfc-editor.org/rfc/rfc6979 RFC 6979] for version 1, as in <code>secp256k1-zkp</code>, and KMAC128 for version 2, as [[#key-expansion-of-version-2|specified below]].
 Consensus cannot check the key expansion, but a wallet needs it to recover an output, and a switch opening needs it to replay the proof.
 
 <span id="surjection-proofs"></span>
@@ -368,7 +368,7 @@ The record proves, without revealing <code>v</code> or <code>A</code>, that its 
 Points enter its hashes in compressed SEC1 form, 33 bytes on <code>secp256k1</code> and 67 bytes on P-521.
 
 * ''Value proof'', present if the value is confidential. A Sigma protocol with aborts in the style of [https://eprint.iacr.org/2022/1593 Chase, Orrù, Perrin and Zaverucha] for the statement <code>C = v B + r_v G</code> on <code>secp256k1</code> and <code>C' = v B' + r'_v G'</code> on P-521 with a common integer <code>v</code>. Parameters: <code>v < 2^64</code> (<code>B_x = 64</code>), 128-bit challenge (<code>B_c = 128</code>), abort parameter <code>B_f = 56</code>. The proof is <code>c</code> (16 B), <code>sigma_v</code> (31 B, an integer in <code>[2^192, 2^248)</code>), <code>sigma_1</code> (32 B, below <code>n</code>) and <code>sigma_2</code> (66 B, below <code>n'</code>). The verifier checks these ranges, computes <code>R_1 = sigma_v B + sigma_1 G - c C</code> and <code>R_2 = sigma_v B' + sigma_2 G' - c C'</code>, and accepts if <code>c</code> equals the first 16 bytes of <code>H_{CT-P521/cross-value}(outpoint || B || C || B' || C' || R_1 || R_2)</code>. Since <code>2^248</code> is below both group orders, <code>sigma_v</code> is the same integer in both groups.
-* ''Asset ring proof'', present if the asset is confidential. A ring signature over the <code>N</code> candidate assets <code>A_0, ..., A_{N-1}</code>, <code>1 <= N <= 16</code>, proving knowledge of <code>a_1</code>, <code>a_2</code> and an index <code>k</code> with <code>C_A - H_{A_k} = a_1 G</code> and <code>C'_A - H'_{A_k} = a_2 G'</code>. It is an AOS ring: the proof is <code>e_0</code> (32 B) followed by <code>s_{1,j}</code> (32 B, below <code>n</code>) and <code>s_{2,j}</code> (66 B, below <code>n'</code>) for each member <code>j</code>. The verifier computes, for <code>j = 0, ..., N - 1</code>, <code>R_{1,j} = s_{1,j} G - e_j (C_A - H_{A_j})</code>, <code>R_{2,j} = s_{2,j} G' - e_j (C'_A - H'_{A_j})</code> and <code>e_{j+1} = H_{CT-P521/cross-asset}(outpoint || C_A || C'_A || H_{A_0} || H'_{A_0} || ... || H_{A_{N-1}} || H'_{A_{N-1}} || j || R_{1,j} || R_{2,j})</code> with <code>j</code> as 4 bytes big-endian, and accepts if <code>e_N = e_0</code>. Each <code>e_j</code> is reduced modulo <code>n</code> on <code>secp256k1</code> and used as an integer, below <code>n'</code>, on P-521.
+* ''Asset ring proof'', present if the asset is confidential. A ring signature over the <code>N</code> candidate assets <code>A_0, ..., A_{N-1}</code>, <code>1 <= N <= 16</code>, proving knowledge of <code>a_1</code>, <code>a_2</code> and an index <code>k</code> with <code>C_A - H_{A_k} = a_1 G</code> and <code>C'_A - H'_{A_k} = a_2 G'</code>. It is an AOS ring ([https://doi.org/10.1007/3-540-36178-2_26 Abe, Ohkubo and Suzuki]): the proof is <code>e_0</code> (32 B) followed by <code>s_{1,j}</code> (32 B, below <code>n</code>) and <code>s_{2,j}</code> (66 B, below <code>n'</code>) for each member <code>j</code>. The verifier computes, for <code>j = 0, ..., N - 1</code>, <code>R_{1,j} = s_{1,j} G - e_j (C_A - H_{A_j})</code>, <code>R_{2,j} = s_{2,j} G' - e_j (C'_A - H'_{A_j})</code> and <code>e_{j+1} = H_{CT-P521/cross-asset}(outpoint || C_A || C'_A || H_{A_0} || H'_{A_0} || ... || H_{A_{N-1}} || H'_{A_{N-1}} || j || R_{1,j} || R_{2,j})</code> with <code>j</code> as 4 bytes big-endian, and accepts if <code>e_N = e_0</code>. Each <code>e_j</code> is reduced modulo <code>n</code> on <code>secp256k1</code> and used as an integer, below <code>n'</code>, on P-521.
 
 Every hash of the record commits to the spent outpoint; this separates the proofs of different inputs, while their soundness rests on the commitments they contain.
 The input contributes the shadow value commitment <code>C'</code>, or <code>v B'</code> if the value is explicit, to the balance, and <code>B'</code> to the surjection proofs.
@@ -446,20 +446,20 @@ A position holds 66 bytes, and a message item shorter than that is placed at its
 ! Message
 |-
 | ring 0, position 0
-| `0^34
+| <code>0^34 || A</code>
 |-
 | ring 0, position 1
-| `0^34
+| <code>0^34 || sigma</code>, the blinder seed of <code>C'_A</code> (zero if the asset is explicit)
 |-
 | last ring, the highest position that is not the true one
-| `0^34
+| <code>0^34 || 0x80 || 0^7 || u || u || u</code>
 |-
 | every other position
 | <code>0^66</code>
 |}
 
 As in version 1, the last ring carries no amount encoding if it has a single position.
-Only the key expansion and the blinder seed in place of the asset blinder differ from <code>secp256k1_rangeproof_sign</code>; [[#why-a-new-key-expansion|Rationale]] explains the first and [[#why-the-asset-blinder-is-a-seed|Why the asset blinder is a seed]] the second.
+Only the key expansion and the blinder seed in place of the asset blinder differ from <code>secp256k1_rangeproof_sign</code>; [[#why-a-new-key-expansion|Why a new key expansion]] explains the first and [[#why-the-asset-blinder-is-a-seed|Why the asset blinder is a seed]] the second.
 
 ====Recovering an output====
 
@@ -548,7 +548,7 @@ A break before <code>H2</code> stays undetectable whatever the records, so the p
 
 '''P-521.'''
 P-521 falls to a quantum computer as <code>secp256k1</code> does.
-A P output is a coincidental switch commitment like an S output, so a later switch can open it, and The Switch describes how, including a private switch proof that the key expansion of version 2 makes small enough to consider.
+A P output is a coincidental switch commitment like an S output ([https://eprint.iacr.org/2026/2173 Switch Commitments by Coincidence]), so a later switch can open it, and The Switch describes how, including a private switch proof that the key expansion of version 2 makes small enough to consider.
 
 '''Privacy.'''
 A record <code>0x01</code> reveals the amount and the asset of its input, and through the balance it may reveal more: if a migration transaction has one revealed input and one P output, the output's amount is the input's amount minus the fee.
@@ -563,8 +563,8 @@ The confidentiality of P outputs against quantum adversaries depends on the nonc
 ===Why P-521, and why Back-Maxwell range proofs===
 
 P-521 is one of the two curves the NSA advisory keeps and the one discussed for Bitcoin; P-384 would give smaller proofs and faster verification and fits the same specification with other constants.
-The range proof remains a Back-Maxwell proof because only it carries a coincidental switch commitment: its prover derives all its randomness from the seed, so the proof and the seed bind the amount after a break.
-A Bulletproofs-based CT on P-521 would have range proofs about six times smaller, but no switch path that keeps amounts hidden, so the next migration would again have to reveal them or add a deliberate switch commitment.
+The range proof remains a Back-Maxwell proof because only it carries a coincidental switch commitment: its prover derives all its randomness from the seed, so the proof and the seed bind the amount after a break ([https://eprint.iacr.org/2026/2173 Switch Commitments by Coincidence]).
+A CT on P-521 based on [https://eprint.iacr.org/2017/1066 Bulletproofs] would have range proofs about six times smaller, but no switch path that keeps amounts hidden, so the next migration would again have to reveal them or add a deliberate switch commitment ([https://eprint.iacr.org/2017/237 Ruffing and Malavolta]).
 
 ===Why version 2 restricts its parameters===
 
@@ -584,8 +584,8 @@ Version 1 has no byte, so that every existing proof stays valid as it is.
 A switch that keeps amounts hidden proves the switch opening in zero knowledge, and most of that statement is the replay of the key expansion.
 The expansion of version 1 is sequential, one HMAC-DRBG <code>generate</code> call per value: 1242 SHA-256 compressions for a 52-bit proof on <code>secp256k1</code>, and it would be 1860 on P-521.
 KMAC128 with the pads first makes the statement for a 52-bit P-521 output 21 times smaller than that, 1.95 M instead of 40.6 M AND gates; The Switch gives the measurements.
-Only the prover's free values change, which verification never sees, so the proof format, its verification and its rewinding stay those of <code>secp256k1-zkp</code>, and the binding proof of coincidental switch commitments, which models the key expansion as a random oracle, holds for KMAC128 as it holds for RFC 6979.
-KMAC128 is a key derivation function standardized in SP 800-108r1, and its output has fixed positions: nothing is discarded or drawn again, so the statement does not depend on the witness.
+Only the prover's free values change, which verification never sees, so the proof format, its verification and its rewinding stay those of <code>secp256k1-zkp</code>, and the switch-binding theorem of [https://eprint.iacr.org/2026/2173 Switch Commitments by Coincidence], which models the key expansion as a random oracle, holds for KMAC128 as it holds for RFC 6979.
+KMAC128 is standardized as a key derivation function in SP 800-108r1, and its output has fixed positions: nothing is discarded or drawn again, so the statement does not depend on the witness.
 
 ===Why the cross-group bridge===
 
