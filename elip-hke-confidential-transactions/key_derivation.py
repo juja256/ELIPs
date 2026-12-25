@@ -2,7 +2,8 @@
 
     msk := HMAC-SHA256(H_mbk(mbk), scriptPubKey)
 
-with `H_mbk` the BIP340 tagged hash with tag `ELIP-HKE/v1/mbk`. The classical
+with `H_mbk` the BIP340 tagged hash with tag `ELIP-HKE/v1/mbk`, which
+elip-0222.mediawiki fixes for every parameter set, HKE v2 included. The classical
 SLIP-77 blinding key of the same scriptPubKey, `HMAC-SHA256(mbk, scriptPubKey)`,
 is included for comparison.
 """

@@ -6,7 +6,7 @@ Format: `hrp || "1" || base32(payload || CRC32(hrp || payload))`, with
 bech32 alphabet; the checksum is CRC-32 (zlib), not bech32's BCH code.
 
 HRP `"el2"` is the regtest HRP proposed by the ELIP (subject to registration);
-`hke_version = 0x01` is HKE v1 / ML-KEM-768.
+`hke_version = 0x02` is HKE v2 of elip-0222.mediawiki: P-521 and ML-KEM-768.
 """
 
 import zlib
@@ -15,12 +15,13 @@ from dataclasses import dataclass
 import qrcode
 
 from blech32m import CHARSET, convertbits
-from hke import KEM, lift
+from hke import KEM, V2
 
+HKE = V2  # the parameter set that elip-hke-confidential-transactions.mediawiki deploys
 HRP = "el2"
-HKE_VERSION = 0x01
-B_LEN = 33
-EK_LEN = 1184  # ML-KEM-768 encapsulation key size (elip-0222.mediawiki L_ek)
+HKE_VERSION = 0x02
+B_LEN = HKE.L_pt  # 67: a compressed P-521 point
+EK_LEN = KEM.L_ek  # 1184: ML-KEM-768 encapsulation key size (elip-0222.mediawiki L_ek)
 
 
 def witness_script_pubkey(witver: int, program: bytes) -> bytes:
@@ -106,7 +107,7 @@ def decode_address(addr: str) -> HKEConfidentialAddress:
     program = payload[2 + B_LEN + EK_LEN:]
     if not is_valid_witness_program(witver, program):
         raise ValueError(f"invalid witness version {witver} / program length {len(program)}")
-    if lift(B) is None:
+    if HKE.lift(B) is None:
         raise ValueError("B is not a valid compressed point")
     if not KEM.CheckEK(ek):
         raise ValueError("ek fails the FIPS 203 encapsulation key check")

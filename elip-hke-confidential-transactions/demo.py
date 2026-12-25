@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 
 import hke
-from address import HKE_VERSION, HRP, HKEConfidentialAddress, decode_address, render_qr, witness_script_pubkey
+from address import HKE, HKE_VERSION, HRP, HKEConfidentialAddress, decode_address, render_qr, witness_script_pubkey
 from classical_address import ClassicalConfidentialAddress, HRP_REGTEST, decode_classical_address
 from key_derivation import derive_msk, slip77_blinding_key
 from nonce import decode_placeholder, encode_hke_nonce, encode_placeholder, recover_hke_seed
@@ -29,13 +29,14 @@ def main():
     program = os.urandom(20)  # placeholder witness program (e.g. a P2WPKH-sized program)
     script_pubkey = witness_script_pubkey(0, program)
     msk = derive_msk(mbk, script_pubkey)
-    (_, _, B, ek) = hke.expandDecapsulationKey(msk)
-    B_bytes = hke.cbytes(B)
+    (_, _, B, ek) = HKE.expandDecapsulationKey(msk)  # HKE v2: B on P-521
+    B_bytes = HKE.cbytes(B)
 
     # Today's Liquid confidential address for the same scriptPubKey (blech32,
     # real "el" regtest HRP), with its SLIP-77 blinding key. Both addresses
     # derive from the same mbk; their blinding keys differ.
-    B_slip77 = hke.cbytes(hke.int_(slip77_blinding_key(mbk, script_pubkey)) * hke.G)
+    S = hke.SECP256K1
+    B_slip77 = S.cbytes(hke.int_(slip77_blinding_key(mbk, script_pubkey)) * S.G)
     classical_obj = ClassicalConfidentialAddress(B=B_slip77, program=program)
     classical_str = classical_obj.encode(HRP_REGTEST)
     print(f"Classical (today's) confidential address ({len(classical_str)} chars):\n{classical_str}")
@@ -63,7 +64,7 @@ def main():
     # --- Constructor passes the recipient keys to the blinder ---
     placeholder = encode_placeholder(decoded.B, decoded.ek)
     B_bytes, ek = decode_placeholder(placeholder)
-    K_sender, (E_bytes, c) = hke.Encaps(B_bytes, ek)
+    K_sender, (E_bytes, c) = HKE.Encaps(B_bytes, ek)
     nonce = encode_hke_nonce(E_bytes, c)
     print(f"Nonce: {len(placeholder)}-byte placeholder -> {len(nonce)}-byte HKE ciphertext")
     print(f"Sender:    E = {E_bytes.hex()}")

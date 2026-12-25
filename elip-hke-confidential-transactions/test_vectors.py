@@ -4,10 +4,10 @@ import pytest
 
 from address import base32_decode, decode_address
 from gen_vectors import VECTORS, generate
-from hke import EncapsDerand, cbytes, expandDecapsulationKey
+from hke import V2 as HKE
 from key_derivation import derive_msk
 from nonce import (
-    decode_hke_nonce, decode_placeholder, recover_hke_seed,
+    decode_hke_nonce, decode_placeholder, introspected_nonce, recover_hke_seed,
     simplicity_nonce_hash_input,
 )
 
@@ -28,23 +28,27 @@ def test_valid(v):
     msk = derive_msk(x(given["mbk"]), x(given["scriptPubKey"]))
     assert msk == x(expected["msk"])
 
-    (_, _, B, ek) = expandDecapsulationKey(msk)
-    assert cbytes(B) == x(expected["B"])
+    (_, _, B, ek) = HKE.expandDecapsulationKey(msk)
+    assert HKE.cbytes(B) == x(expected["B"])
+    assert len(x(expected["B"])) == 67
     assert ek == x(expected["ek"])
-    # The HKE blinding key differs from the SLIP-77 one.
-    assert cbytes(B) != x(expected["slip77_B"])
+    # The HKE blinding key is a P-521 point; the SLIP-77 one is on secp256k1.
+    assert len(x(expected["slip77_B"])) == 33
 
     decoded = decode_address(expected["address"])
-    assert decoded.B == cbytes(B)
+    assert decoded.B == HKE.cbytes(B)
     assert decoded.ek == ek
     assert decoded.script_pubkey() == x(given["scriptPubKey"])
 
-    K, ciphertext = EncapsDerand(decoded.B, ek, int(given["e"], 16), x(given["m"]))
+    K, ciphertext = HKE.EncapsDerand(decoded.B, ek, int(given["e"], 16), x(given["m"]))
     assert ciphertext == (x(expected["E_bytes"]), x(expected["c"]))
     assert decode_hke_nonce(x(expected["hke_nonce"])) == ciphertext
     assert decode_placeholder(x(expected["placeholder"])) == (decoded.B, ek)
     assert recover_hke_seed(x(expected["hke_nonce"]), msk) == K == x(expected["K"])
     assert simplicity_nonce_hash_input(x(expected["hke_nonce"])) == x(expected["simplicity_nonce_hash_input"])
+    assert introspected_nonce(x(expected["hke_nonce"])) == x(expected["introspected_nonce"])
+    assert len(x(expected["hke_nonce"])) == 1155
+    assert len(x(expected["placeholder"])) == 1251
 
 
 @pytest.mark.parametrize(

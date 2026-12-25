@@ -1,7 +1,7 @@
 # ELIP Hybrid Key Exchange for Confidential Transactions: Liquid integration demo
 
 Reference code for `../elip-hke-confidential-transactions.mediawiki`: key derivation, HKE confidential addresses, nonce and placeholder encoding, and sender/recipient seed agreement.
-The demo imports the HKE reference implementation in `hke.py` of ELIP 222 (https://github.com/ElementsProject/ELIPs/pull/46).
+The demo imports the HKE reference implementation in `hke.py` of ELIP 222 (https://github.com/ElementsProject/ELIPs/pull/46) and uses its parameter set HKE v2 (P-521 and ML-KEM-768), the one the ELIP deploys; today's confidential address, for comparison, keeps its `secp256k1` blinding key.
 
 ## Run
 
@@ -20,10 +20,10 @@ It passes the recipient's HKE public key through a placeholder to the blinding p
 ## Modules
 
 - `blech32m.py` and `classical_address.py` — the existing confidential segwit address format, used for comparison; the HKE address format reuses only the alphabet and bit regrouping.
-- `address.py` — HKE confidential addresses under the proposed `el2` regtest HRP, with CRC-32, canonical base32 padding and checks on witness programs and public keys.
+- `address.py` — HKE confidential addresses under the proposed `el2` regtest HRP, with `hke_version` `0x02`, a 67-byte P-521 `B`, CRC-32, canonical base32 padding and checks on witness programs and public keys.
 - `key_derivation.py` — `msk := HMAC-SHA256(H_mbk(mbk), scriptPubKey)` from the ELIP's Key derivation, plus the SLIP-77 blinding key for comparison.
-- `nonce.py` — nonce parsing, HKE ciphertext and placeholder encoding, output nonce checks, Simplicity's nonce hash input and recipient seed recovery.
-- `gen_vectors.py` / `vectors.json` — deterministic P2WPKH, P2WSH and P2TR vectors from `(mbk, scriptPubKey, e, m)` to keys, addresses, ciphertexts, seeds and nonce encodings.
+- `nonce.py` — nonce parsing (1155-byte HKE nonces, 1251-byte placeholders), HKE ciphertext and placeholder encoding, output nonce checks, the bytes `OP_INSPECTOUTPUTNONCE` pushes, Simplicity's nonce hash input and recipient seed recovery.
+- `gen_vectors.py` / `vectors.json` — deterministic P2WPKH, P2WSH and P2TR vectors from `(mbk, scriptPubKey, e, m)` to keys, addresses, ciphertexts, seeds and nonce encodings; `e` is a 66-byte P-521 scalar.
 - `test_vectors.py` / `test_nonce.py` — vector reproduction, field boundaries, prefix conversion, activation and explicit-value restrictions, malformed-output recovery and address decoding.
   The CRC test documents an undetected 30-bit burst across the payload/checksum boundary; this encoding does not have the usual CRC burst guarantee.
 - `demo.py` — address, blinding and seed-recovery flow.
