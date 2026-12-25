@@ -1,7 +1,7 @@
 <pre>
   ELIP: 222
   Layer: Applications
-  Title: Hybrid Key Encapsulation for secp256k1 Keys
+  Title: Hybrid Key Encapsulation for secp256k1 and P-521 Keys
   Author: Yevhen Hrubiian <yhrubiian@blockstream.com>
           Mykyta Redko <mredko@blockstream.com>
           Viktoriia Balatska <vbalatska@blockstream.com>
@@ -20,7 +20,8 @@
 A cryptographically relevant quantum computer (CRQC) poses a threat to a large body of deployed cryptographic protocols.
 In particular, it solves the Computational Diffie-Hellman (CDH) problem, so the protocols that use Elliptic Curve Diffie-Hellman (ECDH) key agreement are vulnerable.
 Attacks on them are retroactive and typically affect the privacy of their users.
-This document specifies '''HKE''', a hybrid key encapsulation that instantiates the UG framework of the CFRG draft [https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12 ''Hybrid PQ/T Key Encapsulation Mechanisms''] and derives a 32-byte shared secret <code>K</code> from two components: an ECDH on <code>secp256k1</code> and a post-quantum key-encapsulation mechanism [https://csrc.nist.gov/pubs/fips/203/final <code>ML-KEM-768</code>], combined so that <code>K</code> remains pseudorandom as long as one of the two components is unbroken.
+This document specifies '''HKE''', a hybrid key encapsulation that instantiates the UG framework of the CFRG draft [https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12 ''Hybrid PQ/T Key Encapsulation Mechanisms''] and derives a 32-byte shared secret <code>K</code> from two components: an ECDH and a post-quantum key-encapsulation mechanism [https://csrc.nist.gov/pubs/fips/203/final <code>ML-KEM-768</code>], combined so that <code>K</code> remains pseudorandom as long as one of the two components is unbroken.
+It specifies two parameter sets, which differ only in the curve of the ECDH: HKE v1 on <code>secp256k1</code>, for protocols that already use it, and HKE v2 on the NIST curve P-521, for protocols that move their classical cryptography off <code>secp256k1</code>.
 
 ===Copyright===
 
@@ -46,6 +47,10 @@ If one of the two components is compromised, the scheme remains secure, e.g. if 
 For this reason, messaging protocols facing the same exposure are actively moving to hybrid key encapsulation (e.g. Signal's [https://signal.org/docs/specifications/pqxdh/ PQXDH] and Apple's [https://security.apple.com/blog/imessage-pq3/ iMessage PQ3]).
 For Bitcoin's encrypted peer-to-peer transport protocol [https://github.com/bitcoin/bips/blob/master/bip-0324.mediawiki BIP324], which uses <code>secp256k1</code> ECDH, a hybrid replacement is under discussion on the [https://groups.google.com/g/bitcoindev/c/n_5WuKVYqwI bitcoindev mailing list].
 
+The classical component guarantees security only while its curve stays hard.
+Bitcoin developers have argued that Bitcoin should move off <code>secp256k1</code> quickly, with P-521 discussed as an interim curve ([https://delvingbitcoin.org/t/why-bitcoin-needs-to-move-off-secp256k1-quickly/3588 Delving Bitcoin]).
+A protocol that does so needs a hybrid whose classical component is on the new curve, so this document specifies HKE on both curves.
+
 More formally, we require HKE to have the chosen ciphertext indistinguishability (IND-CCA) security property against both classical and quantum adversaries.
 That is, no efficient adversary can distinguish the key <code>K</code> of a ciphertext produced by an honest sender from a random 32-byte string, even if it can have the recipient decapsulate any other ciphertext of its choice.
 We do not require any other security properties from HKE, such as deniability, recipient anonymity, sender authentication or forward secrecy.
@@ -55,7 +60,7 @@ Range proofs are published on-chain, so an attacker with a CRQC who has seen a r
 
 ==Description==
 
-A recipient holds a 32-byte secret <code>msk</code> and publishes a public key <code>(B, ek)</code>: a <code>secp256k1</code> point and a post-quantum KEM encapsulation key.
+A recipient holds a 32-byte secret <code>msk</code> and publishes a public key <code>(B, ek)</code>: a point on the curve of the parameter set and a post-quantum KEM encapsulation key.
 A sender who knows the public key produces a 32-byte shared secret <code>K</code> and a ciphertext <code>(E, c)</code>, made of an ephemeral point and a KEM ciphertext.
 The recipient recomputes <code>K</code> from <code>(E, c)</code> with <code>msk</code>.
 <code>K</code> is one hash over both shared secrets, both ciphertexts and both public keys:
@@ -65,8 +70,9 @@ The recipient recomputes <code>K</code> from <code>(E, c)</code> with <code>msk<
 where <code>K_c</code> comes from the ECDH between <code>E</code> and <code>B</code>, and <code>K_q</code> from the KEM.
 
 More generally, HKE is an instance of '''UG''', the framework that the CFRG draft [https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12/ ''Hybrid PQ/T Key Encapsulation Mechanisms''] defines for combining a post-quantum KEM with a Diffie–Hellman group.
-HKE v1 instantiates it with <code>ML-KEM-768</code>, <code>secp256k1</code> and tagged SHA-256 (see [[#rationale|Rationale]]).
-Further versions of HKE may use another KEM ([[#kem-interface|KEM interface]]).
+HKE v1 instantiates it with <code>ML-KEM-768</code>, <code>secp256k1</code> and tagged SHA-256, and HKE v2 with <code>ML-KEM-768</code>, P-521 and tagged SHA-256 (see [[#rationale|Rationale]]).
+Further versions of HKE may use another KEM or another curve ([[#parameter-sets|Parameter sets]]).
+The construction is the same in every version; a parameter set fixes only the curve, the KEM, and how the classical scalar is derived from <code>msk</code>.
 
 Both parts of the recipient's key are derived from one 32-byte secret <code>msk</code> with separately tagged hashes, so recovering the classical scalar from <code>B</code> with a CRQC does not reveal the KEM decapsulation key.
 
@@ -74,13 +80,15 @@ Both parts of the recipient's key are derived from one 32-byte secret <code>msk<
 
 ===Notation===
 
-* The group is <code>secp256k1</code> ([https://www.secg.org/sec2-v2.pdf SEC2], §2.4.1): the points of an elliptic curve over the integers modulo the prime <code>p</code>, a group of prime order <code>n</code> with generator <code>G</code>. <code>k*P</code> is scalar multiplication; <code>O</code> is the point at infinity.
-* <code>cbytes(P)</code>: the 33-byte compressed SEC1 encoding of a point <code>P</code> ([https://www.secg.org/sec1-v2.pdf SEC1], §2.3.3).
+* The group is the curve of the parameter set ([[#parameter-sets|Parameter sets]]): <code>secp256k1</code> ([https://www.secg.org/sec2-v2.pdf SEC2], §2.4.1) or P-521 ([https://csrc.nist.gov/pubs/sp/800/186/final NIST SP 800-186], §3.2.1.5). Each is the group of points of an elliptic curve over the integers modulo a prime <code>p</code>, of prime order <code>n</code>, with generator <code>G</code>. <code>k*P</code> is scalar multiplication; <code>O</code> is the point at infinity.
+* <code>L_x</code>: the length of an x coordinate in bytes, 32 for <code>secp256k1</code> and 66 for P-521; <code>L_pt = L_x + 1</code>.
+* <code>cbytes(P)</code>: the <code>L_pt</code>-byte compressed SEC1 encoding of a point <code>P</code> ([https://www.secg.org/sec1-v2.pdf SEC1], §2.3.3): <code>0x02</code> or <code>0x03</code>, for an even or odd y coordinate, followed by the x coordinate as an <code>L_x</code>-byte big-endian string.
 * <code>int(x)</code>: the integer with big-endian encoding <code>x</code>.
 * <code>|x|</code>: the length of the byte string <code>x</code> in bytes.
 * <code>x[i]</code>: the byte of <code>x</code> at index <code>i</code>, counting from 0; <code>x[i:j]</code>: the bytes of <code>x</code> at indices <code>i</code> to <code>j-1</code>.
-* <code>lift(x)</code>: the point <code>P</code> with <code>cbytes(P) = x</code>. It fails unless <code>|x| = 33</code>, <code>x[0]</code> is <code>0x02</code> or <code>0x03</code>, <code>X = int(x[1:33]) < p</code>, and <code>X</code> is the x coordinate of a point on the curve. <code>X</code> MUST NOT be reduced modulo <code>p</code>. If these hold, <code>P</code> is the point with x coordinate <code>X</code> whose y coordinate is even for <code>0x02</code> and odd for <code>0x03</code>. <code>lift</code> never returns <code>O</code>, and <code>cbytes(lift(x)) = x</code> whenever <code>lift</code> succeeds.
+* <code>lift(x)</code>: the point <code>P</code> with <code>cbytes(P) = x</code>. It fails unless <code>|x| = L_pt</code>, <code>x[0]</code> is <code>0x02</code> or <code>0x03</code>, <code>X = int(x[1:L_pt]) < p</code>, and <code>X</code> is the x coordinate of a point on the curve. <code>X</code> MUST NOT be reduced modulo <code>p</code>, and on P-521 its high bits MUST NOT be masked. If these hold, <code>P</code> is the point with x coordinate <code>X</code> whose y coordinate is even for <code>0x02</code> and odd for <code>0x03</code>. <code>lift</code> never returns <code>O</code>, and <code>cbytes(lift(x)) = x</code> whenever <code>lift</code> succeeds.
 * '''Tagged hash''', as defined in [https://github.com/bitcoin/bips/blob/master/bip-0340.mediawiki BIP340]. For an ASCII tag <code>t</code>, <code>H_t(x) = SHA256(SHA256(t) || SHA256(t) || x)</code>.
+* <code>hash_to_field(x)</code>: <code>hash_to_field</code> of [https://www.rfc-editor.org/rfc/rfc9380 RFC 9380] (§5.2) with count 1 into the integers modulo the order <code>n</code> of P-521, that is <code>int(expand_message_xmd(x, DST, 98)) mod n</code>, with <code>expand_message_xmd</code> of §5.3.1 instantiated with SHA-512, and with the domain separation tag <code>DST := "ELIP-HKE/v2/blind"</code>, which is a tag of <code>H_blind</code> for HKE v2. The 98 bytes are the length <code>L</code> that RFC 9380 gives for P-521 at its security parameter <code>k = 256</code>.
 * <code>||</code> is concatenation of byte strings.
 * <code>x $= S</code>: draw uniformly random <code>x</code> from the set <code>S</code>. A 256-bit string drawn from <code>{0,1}^256</code> is treated as a 32-byte string.
 * <code>K</code>: the 32-byte shared secret that HKE delivers to an application. <code>K_c</code>, <code>K_q</code>: the classical (ECDH) and post-quantum (KEM) shared secrets that <code>H_seed</code> combines into <code>K</code>.
@@ -95,7 +103,7 @@ This document uses the following tagged hash functions:
 |-
 | <code>H_blind</code>
 | <code>ELIP-HKE/{version}/blind</code>
-| classical scalar <code>b</code>
+| classical scalar <code>b</code> (HKE v1)
 |-
 | <code>H_kem-d</code>
 | <code>ELIP-HKE/{version}/kem-d</code>
@@ -114,11 +122,49 @@ This document uses the following tagged hash functions:
 | shared secret <code>K</code>
 |}
 
-A parameter set fixes HKE version <code>version</code>, the KEM name <code>kem-name</code>, and its lengths <code>L_ek</code> and <code>L_c</code>.
-This document specifies one parameter set, HKE v1, which sets <code>version = v1</code>, <code>kem-name = ML-KEM-768</code>, <code>L_ek = 1184</code>, <code>L_c = 1088</code>.
-One <code>msk</code> MAY be used with several parameter sets.
+<span id="parameter-sets"></span>
+===Parameter sets===
 
-In the terms of [https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-5.3 UG], the seed is <code>msk</code>, <code>PRG(msk) = H_kem-d(msk) || H_kem-z(msk) || H_blind(msk)</code>, <code>RandomScalar(s) = int(s) mod n</code>, <code>ElementToSharedSecret(P) = H_ecdh(cbytes(P))</code>, <code>KDF = H_seed</code>, and <code>Label</code> is empty (see [[#why-ug-combiner-instantiated-with-tagged-sha-256|Rationale]]).
+A parameter set fixes the HKE version <code>version</code>, the curve, the KEM name <code>kem-name</code> and its lengths <code>L_ek</code> and <code>L_c</code>, and the function <code>DeriveScalar(msk)</code>, which derives the classical scalar of the recipient from <code>msk</code>.
+This document specifies two parameter sets:
+
+{| class="wikitable"
+|-
+!
+! HKE v1
+! HKE v2
+|-
+| <code>version</code>
+| <code>v1</code>
+| <code>v2</code>
+|-
+| Curve
+| <code>secp256k1</code>
+| P-521
+|-
+| <code>L_x</code>, <code>L_pt</code>
+| 32, 33
+| 66, 67
+|-
+| <code>DeriveScalar(msk)</code>
+| <code>int(H_blind(msk)) mod n</code>
+| <code>hash_to_field(msk)</code>
+|-
+| <code>kem-name</code>
+| <code>ML-KEM-768</code>
+| <code>ML-KEM-768</code>
+|-
+| <code>L_ek</code>, <code>L_c</code>
+| 1184, 1088
+| 1184, 1088
+|}
+
+The pseudocode below is the same for both; <code>G</code>, <code>n</code>, <code>cbytes</code>, <code>lift</code>, <code>DeriveScalar</code> and the tagged hashes are those of the parameter set.
+In particular, the classical shared secret is <code>K_c := H_ecdh(cbytes(e*B))</code> in every parameter set, with the encoding and the tag of the parameter set.
+One <code>msk</code> MAY be used with several parameter sets: their tags differ, so the keys they derive from it are independent.
+A further parameter set takes a new <code>version</code> in every tag.
+
+In the terms of [https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-5.3 UG], the seed is <code>msk</code>, <code>PRG(msk) = H_kem-d(msk) || H_kem-z(msk) || s</code>, with <code>s = H_blind(msk)</code> in HKE v1 and <code>s = expand_message_xmd(msk, DST, 98)</code> in HKE v2, <code>RandomScalar(s) = int(s) mod n</code>, <code>ElementToSharedSecret(P) = H_ecdh(cbytes(P))</code>, <code>KDF = H_seed</code>, and <code>Label</code> is empty (see [[#why-ug-combiner-instantiated-with-tagged-sha-256|Rationale]]).
 
 <span id="kem-interface"></span>
 ===KEM interface===
@@ -133,7 +179,7 @@ HKE uses its post-quantum KEM only through the following functions:
 The KEM MUST be IND-CCA secure against quantum adversaries.
 The fixed lengths of <code>ek</code>, <code>c</code> and <code>K_q</code> keep every input to <code>H_seed</code> at one length ([[#why-ug-combiner-instantiated-with-tagged-sha-256|Rationale]]).
 
-HKE v1 instantiates these functions with <code>ML-KEM-768</code> of [https://csrc.nist.gov/pubs/fips/203/final FIPS 203] (algorithms and sections refer to FIPS 203):
+Both parameter sets instantiate these functions with <code>ML-KEM-768</code> of [https://csrc.nist.gov/pubs/fips/203/final FIPS 203] (algorithms and sections refer to FIPS 203):
 
 * <code>KEM.KeyGen_internal := ML-KEM.KeyGen_internal</code> (Algorithm 16).
 * <code>KEM.Encaps_internal := ML-KEM.Encaps_internal</code> (Algorithm 17), and <code>KEM.Encaps := ML-KEM.Encaps</code> (Algorithm 20).
@@ -143,7 +189,7 @@ HKE v1 instantiates these functions with <code>ML-KEM-768</code> of [https://csr
 ===Key generation===
 
 <pre>expandDecapsulationKey(msk):
-    b := int(H_blind(msk)) mod n; fail if b = 0
+    b := DeriveScalar(msk); fail if b = 0
     B := b*G
     (ek, dk) := KEM.KeyGen_internal(H_kem-d(msk), H_kem-z(msk))
     Return (b, dk, B, ek)
@@ -156,7 +202,7 @@ KeyGen():
 A recipient first calls <code>KeyGen</code> to generate a key pair:
 
 * <code>msk</code> (master secret key): the decapsulation key, which the recipient keeps secret.
-* <code>(B_bytes, ek)</code>: the public key, which the recipient publishes (e.g. via their address); <code>B_bytes = cbytes(B)</code> is 33 bytes and <code>ek</code> is <code>L_ek</code> bytes.
+* <code>(B_bytes, ek)</code>: the public key, which the recipient publishes (e.g. via their address); <code>B_bytes = cbytes(B)</code> is <code>L_pt</code> bytes and <code>ek</code> is <code>L_ek</code> bytes.
 
 <code>KeyGen</code> draws <code>msk</code> uniformly at random to keep the description self-contained.
 In practice, wallets derive <code>msk</code> deterministically under the key derivation rules of the application, so that a wallet restored from its backup recomputes <code>msk</code> and recovers its outputs.
@@ -164,7 +210,7 @@ This document does not fix that derivation.
 The derivation MUST be a pseudorandom function, such as HMAC-SHA256, keyed with a secret that is used for nothing else and that an adversary with a CRQC cannot compute.
 <code>msk</code> MUST NOT be used outside HKE.
 Under these conditions the [[#security|Security]] argument holds unchanged.
-For example, a Liquid wallet with the master blinding key <code>mbk</code> according to [https://github.com/satoshilabs/slips/blob/master/slip-0077.md SLIP-77] can set <code>msk := HMAC-SHA256(H_mbk(mbk), scriptPubKey)</code>, where <code>H_mbk</code> is the tagged hash with tag <code>ELIP-HKE/v1/mbk</code>.
+For example, a Liquid wallet with the master blinding key <code>mbk</code> according to [https://github.com/satoshilabs/slips/blob/master/slip-0077.md SLIP-77] can set <code>msk := HMAC-SHA256(H_mbk(mbk), scriptPubKey)</code>, where <code>H_mbk</code> is the tagged hash with tag <code>ELIP-HKE/v1/mbk</code>, the same for every parameter set.
 Keying HMAC with <code>mbk</code> itself would not do: that gives the SLIP-77 blinding key of the scriptPubKey, whose public key appears in the wallet's confidential addresses.
 
 ===Encapsulation===
@@ -211,7 +257,7 @@ Output: shared secret <code>K</code>.
     K := H_seed(K_q || K_c || c || E_bytes || ek || cbytes(B))
     Return K</pre>
 
-<code>Decaps</code> fails in four cases only: <code>lift(E_bytes)</code> fails, <code>|c| != L_c</code>, <code>KEM.Decaps</code> fails ([[#kem-interface|KEM interface]]), or <code>b = 0</code> in <code>expandDecapsulationKey</code>, which happens with probability <code>2^-255</code>.
+<code>Decaps</code> fails in four cases only: <code>lift(E_bytes)</code> fails, <code>|c| != L_c</code>, <code>KEM.Decaps</code> fails ([[#kem-interface|KEM interface]]), or <code>b = 0</code> in <code>expandDecapsulationKey</code>, which happens with probability about <code>2^-255</code> in HKE v1 and <code>2^-521</code> in HKE v2.
 If <code>(E_bytes, c)</code> was not produced by <code>Encaps</code> for this public key and <code>Decaps</code> does not fail, it returns a <code>K</code> unrelated to the sender's, since any change to <code>E_bytes</code> or <code>c</code> changes the input to <code>H_seed</code>.
 The recipient then finds out only when the application tries to use <code>K</code>: in [[#confidential-assets|Confidential Assets]], the range-proof rewind fails.
 An application MUST treat a failure of <code>KEM.Decaps</code> like a <code>K</code> that fails in use: as a ciphertext not addressed to it, not as an error.
@@ -222,8 +268,8 @@ An application MUST treat a failure of <code>KEM.Decaps</code> like a <code>K</c
 HKE is an instance of UG, so the IND-CCA analyses that the CFRG draft gives for UG ([https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-6.4.1 §6.4.1], detailed in [https://doi.org/10.62056/ahmp-49p1 Connolly and Grubbs]) apply to it.
 Informally, with the tagged hashes modeled as random oracles, <code>K</code> is indistinguishable from random if either of the following holds:
 
-# '''The KEM (<code>ML-KEM-768</code> in HKE v1) is IND-CCA secure.''' This covers quantum adversaries, with quantum access to the random oracles.
-# '''The strong Diffie–Hellman problem on <code>secp256k1</code> is hard.''' This protects <code>K</code> against classical adversaries if the KEM is broken: computing <code>K_c</code> requires <code>e*B</code> from <code>B</code> and <code>E</code>. As in [https://eprint.iacr.org/2024/039 X-Wing], a hybrid of <code>X25519</code> and <code>ML-KEM-768</code>, the proof answers decapsulation queries with a strong Diffie–Hellman oracle.
+# '''The KEM (<code>ML-KEM-768</code> in HKE v1 and v2) is IND-CCA secure.''' This covers quantum adversaries, with quantum access to the random oracles.
+# '''The strong Diffie–Hellman problem on the curve of the parameter set is hard.''' This protects <code>K</code> against classical adversaries if the KEM is broken: computing <code>K_c</code> requires <code>e*B</code> from <code>B</code> and <code>E</code>. As in [https://eprint.iacr.org/2024/039 X-Wing], a hybrid of <code>X25519</code> and <code>ML-KEM-768</code>, the proof answers decapsulation queries with a strong Diffie–Hellman oracle.
 
 [[#why-ug-combiner-instantiated-with-tagged-sha-256|Rationale]] compares these conditions with those of X-Wing.
 
@@ -239,12 +285,32 @@ The reference implementation is not constant time.
 <span id="rationale"></span>
 ==Rationale==
 
-===Why secp256k1?===
+===Why secp256k1 and P-521?===
 
 HKE is designed for Bitcoin, Liquid, and protocols that use the same primitives, such as Nostr.
-These protocols use <code>secp256k1</code> for keys, so the classical part of HKE is the ECDH they already perform, with the same point encodings and the same implementations, such as [https://github.com/bitcoin-core/secp256k1 <code>libsecp256k1</code>] and [https://github.com/BlockstreamResearch/secp256k1-zkp <code>secp256k1-zkp</code>].
+These protocols use <code>secp256k1</code> for keys, so the classical part of HKE v1 is the ECDH they already perform, with the same point encodings and the same implementations, such as [https://github.com/bitcoin-core/secp256k1 <code>libsecp256k1</code>] and [https://github.com/BlockstreamResearch/secp256k1-zkp <code>secp256k1-zkp</code>].
 <code>H_ecdh</code> turns the point <code>e*B</code> into the 32-byte <code>K_c</code> by hashing its compressed encoding, as the ECDH module of <code>libsecp256k1</code> and [https://github.com/bitcoin/bips/blob/master/bip-0352.mediawiki BIP352] already do.
-A wallet that adopts HKE needs no second curve.
+A wallet that adopts HKE v1 needs no second curve.
+
+The classical component is what protects <code>K</code> if the KEM is broken, so it is worth only as much as the hardness of its curve.
+A protocol that stops trusting <code>secp256k1</code>, for instance because it moves its commitments or signatures to another curve, gains nothing from a classical component on <code>secp256k1</code>.
+HKE v2 is HKE v1 with the curve replaced by P-521, which has been discussed as the interim curve for Bitcoin ([https://delvingbitcoin.org/t/why-bitcoin-needs-to-move-off-secp256k1-quickly/3588 Delving Bitcoin]) and is one of the two curves that the NSA keeps for national security systems ([https://www.csoonline.com/article/4256210/ CSO Online]).
+A protocol that already uses P-521 reuses it for HKE v2 as a protocol on <code>secp256k1</code> reuses <code>secp256k1</code> for HKE v1.
+P-521 points are 34 bytes longer than <code>secp256k1</code> points, which adds 34 bytes to the public key and to every ciphertext, about 3% of the <code>ML-KEM-768</code> sizes.
+
+===What changes on P-521?===
+
+The order <code>n</code> of P-521 has 521 bits, so the 32 bytes of a tagged SHA-256 cannot give a uniform scalar.
+<code>hash_to_field</code> of RFC 9380 expands <code>msk</code> to 98 bytes, and their value modulo <code>n</code> is within statistical distance <code>2^-263</code> of uniform.
+It is the standard construction for this purpose, available in the hash-to-curve implementations of P-521, and it serves the same purpose in [https://www.rfc-editor.org/rfc/rfc9497 RFC 9497] (<code>HashToScalar</code> for P521-SHA512).
+HKE v1 keeps <code>int(H_blind(msk)) mod n</code>, the way BIP340 and [https://github.com/bitcoin/bips/blob/master/bip-0327.mediawiki BIP327] derive nonces on <code>secp256k1</code>: <code>n</code> lies within about <code>2^128</code> of <code>2^256</code>, so its distance from uniform is already about <code>2^-128</code>.
+UG leaves <code>RandomScalar</code> to each group ([https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-4.2 UG]), so each parameter set derives its scalar in the idiom of its curve, and an implementation of HKE v1 needs no hash-to-field code.
+
+Only the scalar changes with the curve: <code>K_c</code> is <code>H_ecdh(cbytes(e*B))</code> in both parameter sets, so that the construction, and its code, stay the same from one version to the next.
+The ECDH of general-purpose P-521 libraries, the ECC CDH primitive of [https://csrc.nist.gov/pubs/sp/800/56/a/r3/final NIST SP 800-56A] (§5.7.1.2), returns only the x coordinate of <code>e*B</code>, which the CFRG's [https://datatracker.ietf.org/doc/draft-irtf-cfrg-concrete-hybrid-kems/ concrete hybrid KEMs] take as the shared secret of P-256 and P-384.
+An implementation of HKE v2 instead computes the point <code>e*B</code> and hashes its compressed encoding, as an implementation of HKE v1 does with <code>libsecp256k1</code>.
+
+HKE v2 keeps the compressed encoding of HKE v1, 67 bytes per point, where the concrete hybrid KEMs use uncompressed points: <code>E</code> is published with every ciphertext, so the 66 bytes saved per point matter more than the cost of decompression.
 
 <span id="why-ug-combiner-instantiated-with-tagged-sha-256"></span>
 ===Why UG Combiner instantiated with tagged SHA-256?===
@@ -260,7 +326,8 @@ HKE instantiates UG's <code>PRG</code> and <code>KDF</code>, and the group's <co
 
 <code>H_seed</code> serves as UG's <code>KDF</code>, which the draft requires to be indifferentiable from a random oracle, even to a quantum attacker ([https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-6.1.5 §6.1.5]).
 SHA-256 does not meet this for arbitrary inputs, because of length extension ([https://doi.org/10.1007/11535218_26 Coron et al.]).
-Each tagged hash in HKE, however, is applied only to inputs of one length (2402 bytes for <code>H_seed</code> in HKE v1), and inputs of one length are prefix-free.
+Each tagged hash in HKE, however, is applied only to inputs of one length (2402 bytes for <code>H_seed</code> in HKE v1 and 2470 bytes in HKE v2), and inputs of one length are prefix-free.
+The tags include the version, so the parameter sets never share a hash.
 On prefix-free inputs, Merkle–Damgård is indifferentiable from a random oracle if its compression function is ideal ([https://doi.org/10.1007/11535218_26 Coron et al.]; [https://eprint.iacr.org/2018/276 Zhandry] against quantum attackers).
 In the draft, UG's combiner ends with a label that keeps the KDFs of different instantiations apart ([https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-6.5.1 §6.5.1]); in HKE, the tag of <code>H_seed</code> already does this, so the label is empty.
 
@@ -325,7 +392,7 @@ The larger <code>ek</code> and <code>c</code> of <code>ML-KEM-1024</code>, in co
 
 HKE fits a protocol when the following conditions hold.
 
-# '''The protocol already uses <code>secp256k1</code> for its classical key exchange.''' If not, use X-Wing directly; HKE exists to reuse the curve and key infrastructure that is already deployed, not to introduce a second curve.
+# '''The protocol already uses <code>secp256k1</code> (HKE v1) or P-521 (HKE v2) for its classical cryptography.''' If not, use X-Wing directly; HKE exists to reuse the curve and key infrastructure that the protocol has, not to introduce a second curve.
 # '''The exchange is one-shot and non-interactive.''' If the parties can complete a round trip, use a hybrid handshake with forward secrecy instead.
 # '''The adversary can store the published data until a CRQC exists.''' Harvest-now-decrypt-later only works if the attacker keeps the transcript, so HKE helps more the more public and long-lived that data is. On-chain data is public and permanent, making HKE the ideal choice for replacing the original protocol.
 # '''There is somewhere to put ~1.2 KB per public key and ~1.1 KB per encapsulation, and paying for it is affordable at the protocol's natural frequency.''' A KEM ciphertext has no second use in the protocol that carries it, so it is pure overhead. Whether that overhead is acceptable depends far more on how ''often'' it is paid than on its size.
@@ -338,13 +405,14 @@ Every confidential output on Liquid ([https://blockstream.com/bitcoin17-final41.
 
 Replacing <code>ECDH(e, B)</code> with HKE and using its shared secret <code>K</code> as the range-proof seed requires the recipient's address to carry the ML-KEM encapsulation key <code>ek</code> alongside <code>B</code>, and each confidential output to carry the ciphertext <code>c</code> alongside <code>E</code>.
 The range-proof code is unchanged, since it takes a 32-byte seed either way.
+A deployment that moves confidential transactions off <code>secp256k1</code> uses HKE v2, so that the confidentiality of an output does not depend on <code>secp256k1</code> either.
 
 ===BIP47 reusable payment codes===
 
 In [https://github.com/bitcoin/bips/blob/master/bip-0047.mediawiki BIP47], Alice sends Bob her payment code once, in a ''notification transaction'', and both then derive the address of each payment from an ECDH between keys of their two payment codes.
 Payment codes are meant to be published, so a CRQC that knows both codes derives every address of the relationship, whether or not the notification is protected.
 
-HKE fits a new payment-code version in which Bob's payment code carries <code>ek</code> (about 1.3 KB instead of 80 bytes), the notification carries <code>c</code>, and each payment's secret is derived from <code>K</code> and a counter rather than from the payment codes.
+HKE v1 fits a new payment-code version in which Bob's payment code carries <code>ek</code> (about 1.3 KB instead of 80 bytes), the notification carries <code>c</code>, and each payment's secret is derived from <code>K</code> and a counter rather than from the payment codes.
 One ciphertext per counterparty then protects every payment of the relationship.
 Alice must store <code>K</code>, since she cannot recompute it from her seed, and an observer still sees that Alice notified Bob.
 
@@ -352,14 +420,14 @@ Alice must store <code>K</code>, since she cannot recompute it from her seed, an
 
 In [https://github.com/nostr-protocol/nips/blob/master/44.md NIP-44], encrypted direct messages derive a conversation key from a static-static ECDH on <code>secp256k1</code> and publish the ciphertext to relays, which may keep it indefinitely.
 The specification already records the gap: ''&quot;No post-quantum security: a powerful quantum computer would be able to decrypt the messages.&quot;''
-Size is no obstacle, since relays typically accept events far larger than 1 KB, which makes this the least constrained application discussed here.
+Size is no obstacle, since relays typically accept events far larger than 1 KB, which makes this the least constrained application discussed here; HKE v1 reuses the Nostr keys.
 One adaptation is needed: NIP-44's conversation key is symmetric, satisfying <code>conv(a, B) == conv(b, A)</code>, and a KEM breaks that symmetry because only the recipient holds <code>msk</code>.
 Either the sender retains <code>K</code>, or each party encapsulates to the other.
 
 ===Encryption to a known public key===
 
 Wallet backups, PSETs and output descriptors can be encrypted to a public key the sender already holds.
-With HKE, that key is the recipient's HKE public key <code>(B_bytes, ek)</code>, not a <code>secp256k1</code> key alone.
+With HKE, that key is the recipient's HKE public key <code>(B_bytes, ek)</code> of either parameter set, not a <code>secp256k1</code> key alone.
 No protocol constrains the size or the frequency of such messages, so HKE applies directly, with <code>K</code> as the key of a symmetric cipher.
 
 ==Backwards Compatibility==
@@ -368,30 +436,33 @@ HKE is a new primitive and changes no existing protocol.
 
 ==Test Vectors and Reference Code==
 
-A Python reference implementation of the Specification section is in [[elip-0222/hke.py|<code>elip-0222/hke.py</code>]], with one function per pseudocode definition.
-It uses a vendored copy of the [https://github.com/secp256k1lab/secp256k1lab/ secp256k1lab] library at version 1.0.0 (commit [https://github.com/secp256k1lab/secp256k1lab/commit/44dc4bd893b8f03e621585e3bf255253e0e0fbfb 44dc4bd893b8f03e621585e3bf255253e0e0fbfb]), and [https://github.com/GiacomoPope/kyber-py <code>kyber-py</code>] 1.2.0 for ML-KEM-768, which passes NIST's ACVP test vectors for FIPS 203.
-Test vectors are in [[elip-0222/vectors.json|<code>elip-0222/vectors.json</code>]] and are produced by [[elip-0222/gen_vectors.py|<code>elip-0222/gen_vectors.py</code>]] in the same directory.
+A Python reference implementation of the Specification section is in [[elip-0222/hke.py|<code>elip-0222/hke.py</code>]], with one object per parameter set, <code>V1</code> and <code>V2</code>, and one method per pseudocode definition.
+It uses a vendored copy of the [https://github.com/secp256k1lab/secp256k1lab/ secp256k1lab] library at version 1.0.0 (commit [https://github.com/secp256k1lab/secp256k1lab/commit/44dc4bd893b8f03e621585e3bf255253e0e0fbfb 44dc4bd893b8f03e621585e3bf255253e0e0fbfb]), a short implementation of P-521 in [[elip-0222/p521.py|<code>elip-0222/p521.py</code>]], which passes NIST's ACVP vectors for the shared secret of KAS-ECC and for ECDSA key generation and key validation on P-521, and [https://github.com/GiacomoPope/kyber-py <code>kyber-py</code>] 1.2.0 for ML-KEM-768, which passes NIST's ACVP test vectors for FIPS 203.
+Its <code>expand_message_xmd</code> and <code>hash_to_field</code> pass the SHA-512 vectors of RFC 9380 and the P521-SHA512 key-derivation vectors of RFC 9497.
+Test vectors are in [[elip-0222/vectors_v1.json|<code>elip-0222/vectors_v1.json</code>]] for HKE v1 and [[elip-0222/vectors_v2.json|<code>elip-0222/vectors_v2.json</code>]] for HKE v2, and are produced by [[elip-0222/gen_vectors.py|<code>elip-0222/gen_vectors.py</code>]] in the same directory.
 Each vector lists its inputs under <code>given</code> and the values an implementation must compute under <code>expected</code>; failure vectors have no <code>expected</code>.
+Scalars are <code>L_x</code> bytes long.
 They cover:
 
-* '''Valid:''' <code>msk</code>, <code>e</code> and <code>m</code> as inputs; <code>b</code>, <code>B</code>, <code>ek</code>, <code>dk</code>, <code>E_bytes</code>, <code>c</code>, <code>K_c</code>, <code>K_q</code> and <code>K</code> as outputs. They include points <code>B</code>, <code>E</code> and <code>e*B</code> whose x coordinate starts with a zero byte, which catch an x coordinate encoded in fewer than 32 bytes. They also include a <code>K_c</code> and a <code>K_q</code> that start with a zero byte, which catch an implementation that does not handle them as fixed 32-byte strings.
+* '''Valid:''' <code>msk</code>, <code>e</code> and <code>m</code> as inputs; <code>b</code>, <code>B</code>, <code>ek</code>, <code>dk</code>, <code>E_bytes</code>, <code>c</code>, <code>K_c</code>, <code>K_q</code> and <code>K</code> as outputs. For HKE v1, they include points <code>B</code>, <code>E</code> and <code>e*B</code> whose x coordinate starts with a zero byte, which catch an x coordinate encoded in fewer than 32 bytes, and a <code>K_c</code> and a <code>K_q</code> that start with a zero byte, which catch an implementation that does not handle them as fixed 32-byte strings. For HKE v2, they include points <code>B</code>, <code>E</code> and <code>e*B</code> whose 66-byte x coordinate starts with two zero bytes, x coordinates of <code>B</code>, <code>E</code> and <code>e*B</code> whose first byte is <code>0x00</code> and <code>0x01</code>, which catch an x coordinate encoded in fewer than 66 bytes, both parities of the y coordinate of <code>e*B</code>, and a <code>K_c</code> and a <code>K_q</code> that start with a zero byte.
 * '''Valid encapsulation:''' <code>B_bytes</code>, <code>ek</code>, <code>e</code> and <code>m</code> as inputs; <code>E_bytes</code>, <code>c</code>, <code>K_c</code>, <code>K_q</code> and <code>K</code> as outputs, for an <code>ek</code> that <code>KeyGen</code> does not produce but <code>KEM.CheckEK</code> accepts. In that <code>ek</code>:
 ** each 3-byte group packs <code>q - 1</code> next to <code>q - 2</code>, so that a decoder that reads a bit from the wrong place sees a coefficient <code>>= q</code>;
 ** the last 32 bytes are <code>0xff</code>.
 * '''Implicit rejection:''' ciphertexts that decapsulate without error to a <code>K</code> different from the encapsulated one, with that <code>K</code> and its <code>K_c</code> and <code>K_q</code> given.
 * '''Decapsulation failure:''' an invalid <code>E_bytes</code> or a wrong <code>|c|</code>. The invalid <code>E_bytes</code> include:
-** the 65-byte uncompressed and hybrid encodings, which a general SEC1 parser such as <code>secp256k1_ec_pubkey_parse</code> accepts;
-** the 32-byte x-only encoding of BIP340;
-** 33 zero bytes, which BIP327 decodes as the point at infinity;
-** <code>X >= p</code> where <code>X - p</code> is a valid x coordinate, which catches an implementation that reduces <code>X</code> modulo <code>p</code>.
+** the uncompressed and hybrid encodings, of 65 or 133 bytes, which a general SEC1 parser such as <code>secp256k1_ec_pubkey_parse</code> accepts;
+** the x-only encoding, such as the 32-byte encoding of BIP340;
+** 33 zero bytes, which BIP327 decodes as the point at infinity, and 67 zero bytes;
+** <code>X >= p</code> where <code>X - p</code> is a valid x coordinate, which catches an implementation that reduces <code>X</code> modulo <code>p</code>;
+** for HKE v2, an x coordinate with bit 527 set, which catches an implementation that masks <code>X</code> to 521 bits, and a valid <code>secp256k1</code> point.
 * '''Encapsulation failure:''' one of the following inputs is invalid:
 ** <code>B_bytes</code>, with the same classes as <code>E_bytes</code>;
 ** <code>ek</code> with a wrong <code>|ek|</code>, including valid <code>ML-KEM-512</code> and <code>ML-KEM-1024</code> keys;
 ** <code>ek</code> with a coefficient <code>>= q</code> at the first and last position of each of the three polynomials, which covers both 12-bit halves of a 3-byte group;
-** <code>e</code> outside <code>[1, n-1]</code>, including <code>n + 1</code>, which catches an implementation that reduces <code>e</code> modulo <code>n</code>;
+** <code>e</code> outside <code>[1, n-1]</code>, including <code>n + 1</code>, which catches an implementation that reduces <code>e</code> modulo <code>n</code>, and the largest <code>L_x</code>-byte value;
 ** <code>m</code> with a wrong <code>|m|</code>.
 
-No vector reaches the reduction modulo <code>n</code> or the <code>b = 0</code> failure in <code>expandDecapsulationKey</code>: each happens with probability at most about <code>2^-128</code>.
+No vector reaches the reduction modulo <code>n</code> of HKE v1 or the <code>b = 0</code> failure in <code>expandDecapsulationKey</code>: each happens with probability at most about <code>2^-128</code>.
 
 ==Acknowledgements==
 

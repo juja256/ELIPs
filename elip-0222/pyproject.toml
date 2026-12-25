@@ -10,4 +10,4 @@ requires-python = ">=3.11"
 dependencies = ["kyber-py==1.2.0"]
 
 [tool.setuptools]
-py-modules = ["hke"]
+py-modules = ["hke", "p521"]

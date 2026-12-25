@@ -1,44 +1,42 @@
 """Reference implementation of HKE (`elip-0222.mediawiki`, Specification).
 
-Every function below corresponds one-to-one to a definition in the ELIP and
-keeps its name, argument order and step order, so the code can be read side by
-side with the pseudocode. A step that the pseudocode writes as "fail" raises
-`HKEFailure`.
+The ELIP specifies two parameter sets, HKE v1 on secp256k1 and HKE v2 on
+P-521, both with ML-KEM-768. Each is an object of this module, `V1` and `V2`,
+whose methods correspond one-to-one to the definitions in the ELIP and keep
+their names, argument order and step order, so the code can be read side by
+side with the pseudocode: `V2.Encaps(B_bytes, ek)` is `Encaps` of HKE v2. A
+step that the pseudocode writes as "fail" raises `HKEFailure`.
 
 secp256k1 and the BIP340 tagged hash come from a vendored copy of
 secp256k1lab (`secp256k1lab/`), as in the BIP-352 and BIP-374 reference
-implementations. ML-KEM-768 comes from `kyber-py`, which `test_mlkem_acvp.py`
-checks against NIST's ACVP test vectors for FIPS 203. Neither is constant time:
-this is a reference for checking the specification, not for handling real
-secrets.
+implementations; P-521 comes from `p521.py`, which `test_p521_acvp.py` checks
+against NIST's ACVP vectors. ML-KEM-768 comes from `kyber-py`, which
+`test_mlkem_acvp.py` checks against NIST's ACVP test vectors for FIPS 203.
+None of them is constant time: this is a reference for checking the
+specification, not for handling real secrets.
 """
 
+import hashlib
 import secrets
 import sys
 from pathlib import Path
 
 from kyber_py.ml_kem import ML_KEM_768 as _ML_KEM_768
 
-# Prefer the vendored copy of secp256k1lab
+# p521.py sits next to this file, so an editable install that predates it still finds it;
+# prefer the vendored copy of secp256k1lab
+sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent / "secp256k1lab/src"))
-from secp256k1lab.secp256k1 import FE, G, GE  # noqa: E402
+import p521  # noqa: E402
+from secp256k1lab.secp256k1 import FE, G as _G_secp256k1, GE as _GE_secp256k1  # noqa: E402
 from secp256k1lab.util import tagged_hash  # noqa: E402
-
-p = FE.SIZE
-n = GE.ORDER
-O = GE()  # point at infinity
 
 
 class HKEFailure(Exception):
     """A step of the pseudocode that reads "fail"."""
 
 
-# --- Notation ---------------------------------------------------------------
-
-
-def cbytes(P: GE) -> bytes:
-    """`cbytes(P)`: the 33-byte compressed SEC1 encoding of `P`."""
-    return P.to_bytes_compressed()
+# --- Notation shared by the parameter sets ----------------------------------
 
 
 def int_(x: bytes) -> int:
@@ -46,45 +44,72 @@ def int_(x: bytes) -> int:
     return int.from_bytes(x, "big")
 
 
-def lift(x: bytes):
-    """`lift(x)`: the point whose compressed encoding is `x`.
-
-    Returns `None` (failure) unless `|x| = 33`, `x[0]` is `0x02` or `0x03`,
-    `int(x[1:33]) < p`, and that X coordinate is on the curve. Each check is
-    explicit here; `GE.from_bytes_compressed` would also reject a bad prefix or
-    `X >= p`, but asserts on the length rather than raising.
-    """
-    if len(x) != 33 or x[0] not in (2, 3) or int_(x[1:]) >= p:
-        return None
-    try:
-        return GE.from_bytes_compressed(x)
-    except ValueError:
-        return None
-
-
 def H(tag: str, x: bytes) -> bytes:
     """Tagged hash `H_t(x) = SHA256(SHA256(t) || SHA256(t) || x)` (BIP340)."""
     return tagged_hash(tag, x)
 
 
-def H_blind(x: bytes) -> bytes:
-    return H("ELIP-HKE/v1/blind", x)
+def expand_message_xmd(msg: bytes, DST: bytes, len_in_bytes: int) -> bytes:
+    """`expand_message_xmd` of RFC 9380 (§5.3.1) with SHA-512."""
+    b_in_bytes, s_in_bytes = 64, 128
+    ell = -(-len_in_bytes // b_in_bytes)
+    assert ell <= 255 and len_in_bytes <= 65535 and len(DST) <= 255
+    DST_prime = DST + bytes([len(DST)])
+    msg_prime = bytes(s_in_bytes) + msg + len_in_bytes.to_bytes(2, "big") + b"\x00" + DST_prime
+    b_0 = hashlib.sha512(msg_prime).digest()
+    b_i = hashlib.sha512(b_0 + b"\x01" + DST_prime).digest()
+    uniform_bytes = b_i
+    for i in range(2, ell + 1):
+        b_i = hashlib.sha512(bytes(x ^ y for x, y in zip(b_0, b_i)) + bytes([i]) + DST_prime).digest()
+        uniform_bytes += b_i
+    return uniform_bytes[:len_in_bytes]
 
 
-def H_kem_d(x: bytes) -> bytes:
-    return H("ELIP-HKE/v1/kem-d", x)
+def hash_to_field(x: bytes, DST: bytes) -> int:
+    """`hash_to_field(x)` of HKE v2: RFC 9380 (§5.2) with count 1 into the
+    integers modulo the order `n` of P-521, with `expand_message_xmd` and
+    SHA-512, `L = 98`: `int(expand_message_xmd(x, DST, 98)) mod n`."""
+    return int_(expand_message_xmd(x, DST, 98)) % p521.n
 
 
-def H_kem_z(x: bytes) -> bytes:
-    return H("ELIP-HKE/v1/kem-z", x)
+# --- Curves -----------------------------------------------------------------
 
 
-def H_ecdh(x: bytes) -> bytes:
-    return H("ELIP-HKE/v1/ecdh", x)
+class Curve:
+    """The group of a parameter set and its encodings (`elip-0222.mediawiki`, Notation)."""
+
+    def __init__(self, name: str, p: int, n: int, G, GE, L_x: int):
+        self.name, self.p, self.n, self.G, self.GE = name, p, n, G, GE
+        self.L_x = L_x  # bytes of an x coordinate
+        self.L_pt = 1 + L_x  # bytes of a compressed point
+
+    def cbytes(self, P) -> bytes:
+        """`cbytes(P)`: the compressed SEC1 encoding of `P`, `L_pt` bytes."""
+        return P.to_bytes_compressed()
+
+    def xbytes(self, P) -> bytes:
+        """`xbytes(P)`: the x coordinate of `P`, `L_x` bytes big-endian."""
+        return int(P.x).to_bytes(self.L_x, "big")
+
+    def lift(self, x: bytes):
+        """`lift(x)`: the point whose compressed encoding is `x`.
+
+        Returns `None` (failure) unless `|x| = L_pt`, `x[0]` is `0x02` or
+        `0x03`, `int(x[1:L_pt]) < p`, and that X coordinate is on the curve.
+        Each check is explicit here; the libraries would also reject a bad
+        prefix or `X >= p`, but secp256k1lab asserts on the length rather than
+        raising.
+        """
+        if len(x) != self.L_pt or x[0] not in (2, 3) or int_(x[1:]) >= self.p:
+            return None
+        try:
+            return self.GE.from_bytes_compressed(x)
+        except ValueError:
+            return None
 
 
-def H_seed(x: bytes) -> bytes:
-    return H("ELIP-HKE/v1/seed/ML-KEM-768", x)
+SECP256K1 = Curve("secp256k1", FE.SIZE, _GE_secp256k1.ORDER, _G_secp256k1, _GE_secp256k1, 32)
+P521 = Curve("P-521", p521.p, p521.n, p521.G, p521.GE, 66)
 
 
 # --- KEM interface ----------------------------------------------------------
@@ -145,65 +170,133 @@ L_ek = KEM.L_ek
 L_c = KEM.L_c
 
 
-# --- Key generation ---------------------------------------------------------
+# --- Parameter sets ---------------------------------------------------------
 
 
-def expandDecapsulationKey(msk: bytes):
-    b = int_(H_blind(msk)) % n
-    if b == 0:
-        raise HKEFailure("b = 0")
-    B = b * G
-    (ek, dk) = KEM.KeyGen_internal(H_kem_d(msk), H_kem_z(msk))
-    return (b, dk, B, ek)
+class ParameterSet:
+    """A parameter set of HKE: its version, curve and KEM, and the functions
+    of the Specification. `DeriveScalar` is defined by each parameter set."""
+
+    kem_name = "ML-KEM-768"
+
+    def __init__(self, version: str, curve: Curve):
+        self.version, self.curve = version, curve
+        self.p, self.n, self.G = curve.p, curve.n, curve.G
+        self.L_pt, self.L_x = curve.L_pt, curve.L_x
+        self.L_ek, self.L_c = KEM.L_ek, KEM.L_c
+
+    def __repr__(self) -> str:
+        return f"HKE {self.version}"
+
+    # Notation
+
+    def cbytes(self, P) -> bytes:
+        return self.curve.cbytes(P)
+
+    def xbytes(self, P) -> bytes:
+        return self.curve.xbytes(P)
+
+    def lift(self, x: bytes):
+        return self.curve.lift(x)
+
+    def tag(self, name: str) -> str:
+        return f"ELIP-HKE/{self.version}/{name}"
+
+    def H_kem_d(self, x: bytes) -> bytes:
+        return H(self.tag("kem-d"), x)
+
+    def H_kem_z(self, x: bytes) -> bytes:
+        return H(self.tag("kem-z"), x)
+
+    def H_ecdh(self, x: bytes) -> bytes:
+        return H(self.tag("ecdh"), x)
+
+    def H_seed(self, x: bytes) -> bytes:
+        return H(self.tag(f"seed/{self.kem_name}"), x)
+
+    # Key generation
+
+    def expandDecapsulationKey(self, msk: bytes):
+        b = self.DeriveScalar(msk)
+        if b == 0:
+            raise HKEFailure("b = 0")
+        B = b * self.G
+        (ek, dk) = KEM.KeyGen_internal(self.H_kem_d(msk), self.H_kem_z(msk))
+        return (b, dk, B, ek)
+
+    def KeyGen(self):
+        msk = secrets.token_bytes(32)  # {0,1}^256
+        (_, _, B, ek) = self.expandDecapsulationKey(msk)
+        return (msk, (self.cbytes(B), ek))
+
+    # Encapsulation
+
+    def Encaps(self, B_bytes: bytes, ek: bytes):
+        e = 1 + secrets.randbelow(self.n - 1)
+        m = secrets.token_bytes(32)  # {0,1}^256
+        return self.EncapsDerand(B_bytes, ek, e, m)
+
+    def EncapsDerand(self, B_bytes: bytes, ek: bytes, e: int, m: bytes):
+        B = self.lift(B_bytes)
+        if B is None:
+            raise HKEFailure("lift(B_bytes) failed")
+        if not KEM.CheckEK(ek):
+            raise HKEFailure("ek fails the FIPS 203 encapsulation key check")
+        if not 1 <= e <= self.n - 1:
+            raise HKEFailure("e is not in [1, n-1]")
+        if len(m) != 32:
+            raise HKEFailure("|m| != 32")
+        E = e * self.G
+        E_bytes = self.cbytes(E)
+        K_c = self.H_ecdh(self.cbytes(e * B))
+        (K_q, c) = KEM.Encaps_internal(ek, m)
+        K = self.H_seed(K_q + K_c + c + E_bytes + ek + B_bytes)
+        return (K, (E_bytes, c))
+
+    # Decapsulation
+
+    def Decaps(self, ct, msk: bytes) -> bytes:
+        (E_bytes, c) = ct
+        (b, dk, B, ek) = self.expandDecapsulationKey(msk)
+        E = self.lift(E_bytes)
+        if E is None:
+            raise HKEFailure("lift(E_bytes) failed")
+        if len(c) != self.L_c:
+            raise HKEFailure("|c| != L_c")
+        K_c = self.H_ecdh(self.cbytes(b * E))
+        K_q = KEM.Decaps(dk, c)
+        if K_q is None:
+            raise HKEFailure("KEM.Decaps failed")
+        K = self.H_seed(K_q + K_c + c + E_bytes + ek + self.cbytes(B))
+        return K
 
 
-def KeyGen():
-    msk = secrets.token_bytes(32)  # {0,1}^256
-    (_, _, B, ek) = expandDecapsulationKey(msk)
-    return (msk, (cbytes(B), ek))
+class HKEv1(ParameterSet):
+    """HKE v1: secp256k1 and ML-KEM-768."""
+
+    def __init__(self):
+        super().__init__("v1", SECP256K1)
+
+    def H_blind(self, x: bytes) -> bytes:
+        return H(self.tag("blind"), x)
+
+    def DeriveScalar(self, msk: bytes) -> int:
+        return int_(self.H_blind(msk)) % self.n
 
 
-# --- Encapsulation ----------------------------------------------------------
+class HKEv2(ParameterSet):
+    """HKE v2: P-521 and ML-KEM-768."""
+
+    def __init__(self):
+        super().__init__("v2", P521)
+
+    def DeriveScalar(self, msk: bytes) -> int:
+        return self.hash_to_field(msk)
+
+    def hash_to_field(self, x: bytes) -> int:
+        return hash_to_field(x, self.tag("blind").encode())
 
 
-def Encaps(B_bytes: bytes, ek: bytes):
-    e = 1 + secrets.randbelow(n - 1)
-    m = secrets.token_bytes(32)  # {0,1}^256
-    return EncapsDerand(B_bytes, ek, e, m)
-
-
-def EncapsDerand(B_bytes: bytes, ek: bytes, e: int, m: bytes):
-    B = lift(B_bytes)
-    if B is None:
-        raise HKEFailure("lift(B_bytes) failed")
-    if not KEM.CheckEK(ek):
-        raise HKEFailure("ek fails the FIPS 203 encapsulation key check")
-    if not 1 <= e <= n - 1:
-        raise HKEFailure("e is not in [1, n-1]")
-    if len(m) != 32:
-        raise HKEFailure("|m| != 32")
-    E = e * G
-    E_bytes = cbytes(E)
-    K_c = H_ecdh(cbytes(e * B))
-    (K_q, c) = KEM.Encaps_internal(ek, m)
-    K = H_seed(K_q + K_c + c + E_bytes + ek + B_bytes)
-    return (K, (E_bytes, c))
-
-
-# --- Decapsulation ----------------------------------------------------------
-
-
-def Decaps(ct, msk: bytes) -> bytes:
-    (E_bytes, c) = ct
-    (b, dk, B, ek) = expandDecapsulationKey(msk)
-    E = lift(E_bytes)
-    if E is None:
-        raise HKEFailure("lift(E_bytes) failed")
-    if len(c) != L_c:
-        raise HKEFailure("|c| != L_c")
-    K_c = H_ecdh(cbytes(b * E))
-    K_q = KEM.Decaps(dk, c)
-    if K_q is None:
-        raise HKEFailure("KEM.Decaps failed")
-    K = H_seed(K_q + K_c + c + E_bytes + ek + cbytes(B))
-    return K
+V1 = HKEv1()
+V2 = HKEv2()
+PARAMETER_SETS = (V1, V2)
